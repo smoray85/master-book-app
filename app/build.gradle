@@ -1,0 +1,31 @@
+plugins { id "com.android.application" }
+
+def code = (findProperty("versionCode") ?: "1") as int
+
+android {
+    namespace "com.smoray.masterbook"
+    compileSdk 35
+    defaultConfig {
+        applicationId "com.smoray.masterbook"
+        minSdk 26
+        targetSdk 35
+        versionCode code
+        versionName "0.${code}"
+    }
+    buildFeatures { buildConfig true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    signingConfigs {
+        release {
+            // Every version must be signed with the same key or updates are refused.
+            def ks = System.getenv("KEYSTORE_FILE")
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias "masterbook"
+                keyPassword System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes { release { minifyEnabled false; signingConfig signingConfigs.release } }
+    lint { abortOnError false }
+}
