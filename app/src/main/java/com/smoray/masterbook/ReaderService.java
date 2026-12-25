@@ -30,7 +30,8 @@ public class ReaderService extends Service {
     private final Set<Integer> ready = new HashSet<>(), asked = new HashSet<>();
     private MediaSession session;
     private TextToSpeech tts;
-    private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap;
+    private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap, onCall, afterCall;
+    private Object modeListener;
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
@@ -63,6 +64,7 @@ public class ReaderService extends Service {
             @Override public boolean onMediaButtonEvent(Intent i) {
                 KeyEvent k = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
                 if (k == null) return super.onMediaButtonEvent(i);
+                if (inCall()) return false; // the call gets the button
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
                     Log.add(ReaderService.this, "Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
                 int c = k.getKeyCode();
@@ -85,6 +87,12 @@ public class ReaderService extends Service {
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(speech())
                 .setOnAudioFocusChangeListener(this::focusChanged, ui).build();
+
+        if (Build.VERSION.SDK_INT >= 31) {
+            AudioManager.OnModeChangedListener l = m -> callChanged();
+            audio.addOnModeChangedListener(getMainExecutor(), l);
+            modeListener = l;
+        }
 
         tts = new TextToSpeech(this, s -> ui.post(() -> {
             if (s != TextToSpeech.SUCCESS) { Log.add(this, "The phone's voice didn't start (" + s + ")"); return; }
@@ -122,6 +130,7 @@ public class ReaderService extends Service {
         player = null;
         if (tts != null) tts.shutdown();
         audio.abandonAudioFocusRequest(focus);
+        if (Build.VERSION.SDK_INT >= 31 && modeListener != null) audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) modeListener);
         session.release();
         if (wake.isHeld()) wake.release();
         live = null;
@@ -156,6 +165,7 @@ public class ReaderService extends Service {
 
     void play() {
         if (hearing) return;
+        if (inCall()) { Log.add(this, "Not reading during a call"); return; }
         if (wantPlay && player != null && player.isPlaying()) return;
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { Log.add(this, "Another app is using the sound"); return; }
         wantPlay = true;
@@ -219,6 +229,7 @@ public class ReaderService extends Service {
     private void savePlace() { getSharedPreferences("app", 0).edit().putInt("at", at).apply(); }
 
     private void focusChanged(int f) {
+        if (inCall() || onCall) { callChanged(); return; }
         if (hearing) return; // the microphone itself takes the sound for a moment
         if (f == AudioManager.AUDIOFOCUS_GAIN) { if (focusPaused) play(); }
         else if (f == AudioManager.AUDIOFOCUS_LOSS) pause("Another app took over the sound");
@@ -226,6 +237,38 @@ public class ReaderService extends Service {
     }
 
     private String screen() { return getSystemService(PowerManager.class).isInteractive() ? "" : " (screen off)"; }
+
+    /* ---- phone calls ---- */
+
+    /** Ringing, talking, or on an internet call such as WhatsApp or Meet. */
+    private boolean inCall() { return audio.getMode() != AudioManager.MODE_NORMAL; }
+
+    /** While the phone rings or a call is on, let go of the sound, the microphone and the earbud buttons. */
+    private void callChanged() {
+        if (inCall() && !onCall) {
+            onCall = true;
+            afterCall = wantPlay || hearing || focusPaused;
+            if (hearing) {
+                String said = partial;
+                stopEar();
+                if (!said.isEmpty()) Log.add(this, "NOTE on paragraph " + (at + 1) + " (cut off by a call): \u201c" + said + "\u201d");
+            }
+            wantPlay = false;
+            focusPaused = false;
+            if (player != null && player.isPlaying()) player.pause();
+            savePlace();
+            changed();
+            session.setActive(false);
+            Log.add(this, "Phone call: stepped aside");
+        } else if (!inCall() && onCall) {
+            onCall = false;
+            session.setActive(true);
+            Log.add(this, "Call over");
+            if (afterCall) ui.postDelayed(() -> { if (!inCall() && !hearing && !wantPlay) play(); }, 2000);
+            else if (wake.isHeld()) wake.release();
+            afterCall = false;
+        }
+    }
 
     /* ---- spoken notes ---- */
 
@@ -235,6 +278,7 @@ public class ReaderService extends Service {
 
     /** @param tap true when a plain play/pause tap started it, so silence means "just pause". */
     void mark(boolean tap) {
+        if (inCall()) return;
         if (hearing) { if (ear != null) ear.stopListening(); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.add(this, "The microphone isn't allowed yet. Open the app and allow it.");
@@ -254,7 +298,7 @@ public class ReaderService extends Service {
     }
 
     private void listen() {
-        if (!hearing) return;
+        if (!hearing || inCall()) return;
         boolean local = Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
         if (!local && !SpeechRecognizer.isRecognitionAvailable(this)) { heard("", "This phone has no speech recognition"); return; }
         ear = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this) : SpeechRecognizer.createSpeechRecognizer(this);
