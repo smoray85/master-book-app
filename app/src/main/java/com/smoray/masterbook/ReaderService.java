@@ -13,7 +13,10 @@ import android.speech.*;
 import android.speech.tts.*;
 import android.view.KeyEvent;
 import java.io.File;
+import java.security.MessageDigest;
 import java.util.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Reads paragraphs aloud with the screen off and takes spoken notes.
@@ -21,13 +24,17 @@ import java.util.*;
  * treats it as this app's own media and sends the earbud buttons here.
  */
 public class ReaderService extends Service {
-    static final String PLAY = "play", TOGGLE = "toggle", MARK = "mark", STOP = "stop";
+    static final String OPEN = "open", PLAY = "play", BACK = "back", NEXT = "next", TOGGLE = "toggle", MARK = "mark", STOP = "stop";
     static ReaderService live;
     static Runnable onChange;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final List<String> paras = Arrays.asList(Sample.TEXT);
-    private final Set<Integer> ready = new HashSet<>(), asked = new HashSet<>();
+    private Store store;
+    private List<String> paras = new ArrayList<>();
+    private String bookId = "", bookTitle = "", chapterId = "", chapterTitle = "";
+    private int chapterNo, part;
+    private float rate = 1f;
+    private final Set<String> ready = new HashSet<>(), asked = new HashSet<>();
     private MediaSession session;
     private TextToSpeech tts;
     private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap, onCall, afterCall, earbud;
@@ -35,29 +42,33 @@ public class ReaderService extends Service {
     private Object modeListener;
     private boolean pressed;
     private long lastTap;
-    private final Runnable held = () -> { pressed = false; Log.add(this, "Long press" + screen()); mark(); };
+    private int noteAt;
+    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); mark(); };
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
     private AudioManager audio;
     private AudioFocusRequest focus;
-    private int at;
+    private int at, errors;
     private String partial = "";
     private Runnable earLimit;
 
     boolean playing() { return wantPlay && !hearing; }
     boolean hearing() { return hearing; }
     int position() { return at; }
+    String book() { return bookId; }
+    String chapter() { return chapterId; }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public void onCreate() {
         super.onCreate();
         live = this;
+        store = Store.get(this);
+        rate = store.prefs.getFloat("rate", 1f);
         audio = getSystemService(AudioManager.class);
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "masterbook:reading");
         wake.setReferenceCounted(false);
-        at = getSharedPreferences("app", 0).getInt("at", 0) % paras.size();
         for (File f : files()) f.delete();
 
         getSystemService(NotificationManager.class).createNotificationChannel(
@@ -70,7 +81,7 @@ public class ReaderService extends Service {
                 if (k == null) return super.onMediaButtonEvent(i);
                 if (inCall()) return false; // the call gets the button
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
-                    Log.add(ReaderService.this, "Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
+                    if (store.prefs.getBoolean("logkeys", false)) store.log("Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
                 int c = k.getKeyCode();
                 boolean tap = c == KeyEvent.KEYCODE_MEDIA_PAUSE || c == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == KeyEvent.KEYCODE_HEADSETHOOK || c == KeyEvent.KEYCODE_MEDIA_PLAY;
                 if (!tap) return super.onMediaButtonEvent(i);
@@ -88,8 +99,8 @@ public class ReaderService extends Service {
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
-            @Override public void onSkipToNext() { Log.add(ReaderService.this, "Button: next track" + screen()); mark(); }
-            @Override public void onSkipToPrevious() { Log.add(ReaderService.this, "Button: previous track" + screen()); hop(-1); }
+            @Override public void onSkipToNext() { mark(); }
+            @Override public void onSkipToPrevious() { hop(-1); }
         }, ui);
         session.setActive(true);
 
@@ -104,23 +115,25 @@ public class ReaderService extends Service {
         }
 
         tts = new TextToSpeech(this, s -> ui.post(() -> {
-            if (s != TextToSpeech.SUCCESS) { Log.add(this, "The phone's voice didn't start (" + s + ")"); return; }
+            if (s != TextToSpeech.SUCCESS) { store.log("The phone's voice didn't start (" + s + ")"); return; }
             ttsReady = true;
-            tts.setLanguage(Locale.US);
+            applyVoice();
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) {}
                 @Override public void onDone(String id) {
                     if (id.equals("say")) ui.post(() -> { if (afterSay != null) afterSay.run(); });
-                    else ui.post(() -> made(Integer.parseInt(id)));
+                    else ui.post(() -> made(id));
                 }
                 @Override public void onError(String id) {
                     if (id.equals("say")) { ui.post(() -> { if (afterSay != null) afterSay.run(); }); return; }
-                    int n = Integer.parseInt(id);
-                    ui.post(() -> { asked.remove(n); Log.add(ReaderService.this, "Voice error on paragraph " + (n + 1)); });
+                    ui.post(() -> {
+                        asked.remove(id);
+                        store.log("The voice had trouble with a paragraph, so it was skipped");
+                        if (wantPlay && !hearing && player == null && id.equals(key(at, part))) next();
+                    });
                 }
             });
-            make(at);
-            make(at + 1);
+            ahead();
         }));
     }
 
@@ -128,8 +141,11 @@ public class ReaderService extends Service {
         String a = i == null || i.getAction() == null ? "" : i.getAction();
         foreground();
         switch (a) {
-            case PLAY: play(); break;
-            case TOGGLE: if (playing()) pause("Paused"); else play(); break;
+            case OPEN: open(i.getStringExtra("book"), i.getStringExtra("chapter"), i.getIntExtra("p", -1), true); break;
+            case PLAY: ensure(); play(); break;
+            case BACK: hop(-1); break;
+            case NEXT: hop(1); break;
+            case TOGGLE: if (playing()) pause("Paused"); else { ensure(); play(); } break;
             case MARK: mark(); break;
             case STOP: pause("Closed"); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); break;
         }
@@ -153,23 +169,121 @@ public class ReaderService extends Service {
 
     /* ---- reading ---- */
 
-    private File file(int n) { return new File(getCacheDir(), "p" + n + ".wav"); }
-
     private File[] files() {
-        File[] f = getCacheDir().listFiles((d, n) -> n.matches("p\\d+\\.wav"));
+        File[] f = getCacheDir().listFiles((d, n) -> n.startsWith("v") && n.endsWith(".wav"));
         return f == null ? new File[0] : f;
     }
 
-    private void make(int n) {
-        n %= paras.size();
-        if (!ttsReady || ready.contains(n) || !asked.add(n)) return;
-        Bundle b = new Bundle();
-        tts.synthesizeToFile(paras.get(n), b, file(n), String.valueOf(n));
+    /** Opens the book that was last heard, if nothing is open yet. */
+    private void ensure() {
+        if (!paras.isEmpty()) return;
+        String b = store.prefs.getString("lastBook", "");
+        open(b, store.prefs.getString("last:" + b, ""), -1, false);
     }
 
-    private void made(int n) {
-        ready.add(n);
-        if (wantPlay && !hearing && player == null && n == at) start();
+    private boolean open(String book, String chapter, int p, boolean start) {
+        JSONObject b = book == null ? null : store.book(book);
+        JSONArray cs = b == null ? null : b.optJSONArray("chapters");
+        for (int i = 0; cs != null && i < cs.length(); i++) {
+            JSONObject c = cs.optJSONObject(i);
+            if (c == null || !c.optString("id").equals(chapter)) continue;
+            if (hearing) stopEar();
+            drop();
+            afterSay = null;
+            JSONArray ps = c.optJSONArray("paras");
+            paras = new ArrayList<>();
+            for (int k = 0; ps != null && k < ps.length(); k++) paras.add(ps.optString(k));
+            bookId = book;
+            bookTitle = b.optString("title");
+            chapterId = chapter;
+            chapterTitle = c.optString("title");
+            chapterNo = c.optInt("n", i + 1);
+            at = Math.max(0, Math.min(paras.size() - 1, p >= 0 ? p : store.spot(book, chapter)));
+            part = 0;
+            savePlace();
+            ahead();
+            if (start) { wantPlay = false; play(); }
+            changed();
+            return true;
+        }
+        return false;
+    }
+
+    /** After a new copy of the book is brought in, keep the place but use the new words. */
+    void reload(String book) {
+        if (!book.equals(bookId)) return;
+        boolean was = playing();
+        if (was) { wantPlay = false; drop(); }
+        if (!open(bookId, chapterId, at, was)) { paras = new ArrayList<>(); pause("Chapter removed"); }
+    }
+
+    private static String spoken(String t) { return t.replaceAll("[*_#`]+", "").trim(); }
+
+    /** The phone's voice takes about 4,000 characters at a time, so very long paragraphs are read in parts. */
+    private List<String> parts(int n) {
+        List<String> o = new ArrayList<>();
+        if (n < 0 || n >= paras.size()) return o;
+        String t = spoken(paras.get(n));
+        while (t.length() > 3000) {
+            int c = Math.max(t.lastIndexOf(". ", 3000), Math.max(t.lastIndexOf("? ", 3000), t.lastIndexOf("! ", 3000)));
+            if (c < 500) c = 2999;
+            o.add(t.substring(0, c + 1));
+            t = t.substring(c + 1).trim();
+        }
+        if (t.matches("(?s).*[\\p{L}\\p{N}].*")) o.add(t);
+        return o;
+    }
+
+    private String key(int n, int k) {
+        List<String> l = parts(n);
+        if (k >= l.size()) return "";
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-1").digest((store.prefs.getString("voice", "") + "|" + l.get(k)).getBytes("UTF-8"));
+            StringBuilder s = new StringBuilder("v");
+            for (int i = 0; i < 12; i++) s.append(String.format("%02x", h[i]));
+            return s.toString();
+        } catch (Exception e) { return ""; }
+    }
+
+    private File file(String key) { return new File(getCacheDir(), key + ".wav"); }
+
+    private void make(int n, int k) {
+        String id = key(n, k);
+        if (!ttsReady || id.isEmpty() || ready.contains(id) || !asked.add(id)) return;
+        tts.synthesizeToFile(parts(n).get(k), new Bundle(), file(id), id);
+    }
+
+    /** Prepares the next few paragraphs and clears out sound files that are no longer needed. */
+    private void ahead() {
+        Set<String> keep = new HashSet<>();
+        for (int n = at - 1; n <= at + 3; n++) for (int k = 0; k < parts(n).size(); k++) { keep.add(key(n, k)); if (n >= at) make(n, k); }
+        for (File f : files()) {
+            String id = f.getName().replace(".wav", "");
+            if (ready.contains(id) && !keep.contains(id)) { ready.remove(id); asked.remove(id); f.delete(); }
+        }
+    }
+
+    private void made(String id) {
+        ready.add(id);
+        if (wantPlay && !hearing && player == null && id.equals(key(at, part))) start();
+    }
+
+    private void applyVoice() {
+        String want = store.prefs.getString("voice", "");
+        Voice found = null;
+        try { if (!want.isEmpty()) for (Voice v : tts.getVoices()) if (v.getName().equals(want)) found = v; } catch (RuntimeException ignored) { }
+        if (found == null || tts.setVoice(found) != TextToSpeech.SUCCESS) tts.setLanguage(Locale.US);
+    }
+
+    /** Called when the voice or speed is changed on the settings screen. */
+    void settingsChanged() {
+        float was = rate;
+        rate = store.prefs.getFloat("rate", 1f);
+        if (player != null && was != rate && player.isPlaying()) player.setPlaybackParams(new PlaybackParams().setSpeed(rate));
+        if (!ttsReady) return;
+        applyVoice();
+        if (player != null && !ready.contains(key(at, part))) { boolean p = playing(); drop(); if (p) { ahead(); go(); } }
+        ahead();
     }
 
     private AudioAttributes speech() {
@@ -178,16 +292,22 @@ public class ReaderService extends Service {
 
     void play() {
         if (hearing) return;
-        if (inCall()) { Log.add(this, "Not reading during a call"); return; }
+        if (inCall()) { store.log("Not reading during a call"); return; }
         if (wantPlay && player != null && player.isPlaying()) return;
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { Log.add(this, "Another app is using the sound"); return; }
+        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { store.log("Another app is using the sound"); return; }
         wantPlay = true;
         focusPaused = false;
         wake.acquire(6 * 60 * 60 * 1000L);
-        if (player != null) player.start();
-        else if (ready.contains(at)) start();
-        else make(at);
+        if (paras.isEmpty()) { wantPlay = false; changed(); return; }
+        if (player != null) { player.setPlaybackParams(new PlaybackParams().setSpeed(rate)); player.start(); }
+        else go();
         changed();
+    }
+
+    /** Plays the current paragraph now, or as soon as it's ready. */
+    private void go() {
+        if (parts(at).isEmpty()) { next(); return; }
+        if (ready.contains(key(at, part))) start(); else make(at, part);
     }
 
     private void start() {
@@ -195,17 +315,21 @@ public class ReaderService extends Service {
             player = new MediaPlayer();
             player.setAudioAttributes(speech());
             player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
-            player.setDataSource(file(at).getPath());
+            player.setDataSource(file(key(at, part)).getPath());
             player.setOnCompletionListener(m -> next());
-            player.setOnErrorListener((m, a, b) -> { Log.add(this, "Playback error " + a + "/" + b); drop(); return true; });
+            player.setOnErrorListener((m, a, b) -> { store.log("Playback error " + a + "/" + b); drop(); ui.postDelayed(() -> { if (wantPlay && player == null) next(); }, 500); return true; });
             player.prepare();
+            player.setPlaybackParams(new PlaybackParams().setSpeed(rate));
             player.start();
-            Log.add(this, "Reading paragraph " + (at + 1) + screen());
-            make(at + 1);
-            make(at + 2);
+            errors = 0;
+            ahead();
         } catch (Exception e) {
-            Log.add(this, "Couldn't play paragraph " + (at + 1) + ": " + e.getMessage());
+            store.log("Couldn't play a paragraph: " + e.getMessage());
             drop();
+            String id = key(at, part);
+            ready.remove(id);
+            asked.remove(id);
+            if (++errors < 3) ui.postDelayed(() -> { if (wantPlay && player == null) go(); }, 500); else pause("Stopped after repeated errors");
         }
         changed();
     }
@@ -214,17 +338,42 @@ public class ReaderService extends Service {
 
     private void next() {
         drop();
-        at = (at + 1) % paras.size();
-        savePlace();
-        if (!wantPlay) return;
-        if (ready.contains(at)) start(); else make(at);
+        if (part + 1 < parts(at).size()) { part++; if (wantPlay) go(); return; }
+        part = 0;
+        if (at + 1 < paras.size()) {
+            at++;
+            savePlace();
+            if (wantPlay) go();
+            changed();
+            return;
+        }
+        String done = chapterId;
+        String to = beside(1);
+        boolean on = wantPlay;
+        if (to.isEmpty()) { store.spot(bookId, done, 0); at = 0; wantPlay = on; pause("End of the book" + screen()); return; }
+        store.spot(bookId, done, 0);
+        store.log("Next chapter" + screen());
+        open(bookId, to, 0, on);
     }
 
-    private void hop(int d) {
+    private String beside(int d) {
+        JSONObject b = store.book(bookId);
+        JSONArray cs = b == null ? null : b.optJSONArray("chapters");
+        for (int i = 0; cs != null && i < cs.length(); i++)
+            if (cs.optJSONObject(i).optString("id").equals(chapterId)) { JSONObject n = cs.optJSONObject(i + d); return n == null ? "" : n.optString("id"); }
+        return "";
+    }
+
+    void hop(int d) {
+        if (paras.isEmpty()) return;
+        boolean on = wantPlay && !hearing;
         drop();
-        at = Math.floorMod(at + d, paras.size());
+        part = 0;
+        if (at + d >= paras.size()) { String to = beside(1); if (!to.isEmpty()) { open(bookId, to, 0, on); return; } }
+        at = Math.max(0, Math.min(paras.size() - 1, at + d));
         savePlace();
-        if (wantPlay && !hearing) { if (ready.contains(at)) start(); else make(at); }
+        ahead();
+        if (on) go();
         changed();
     }
 
@@ -235,11 +384,11 @@ public class ReaderService extends Service {
         if (player != null && player.isPlaying()) player.pause();
         if (wake.isHeld()) wake.release();
         savePlace();
-        Log.add(this, why);
+        store.log(why);
         changed();
     }
 
-    private void savePlace() { getSharedPreferences("app", 0).edit().putInt("at", at).apply(); }
+    private void savePlace() { if (!chapterId.isEmpty()) store.spot(bookId, chapterId, at); }
 
     private void focusChanged(int f) {
         if (inCall() || onCall) { callChanged(); return; }
@@ -264,7 +413,7 @@ public class ReaderService extends Service {
             if (hearing) {
                 String said = partial;
                 stopEar();
-                if (!said.isEmpty()) Log.add(this, "NOTE on paragraph " + (at + 1) + " (cut off by a call): \u201c" + said + "\u201d");
+                if (!said.isEmpty()) keep(said);
             }
             wantPlay = false;
             focusPaused = false;
@@ -272,11 +421,11 @@ public class ReaderService extends Service {
             savePlace();
             changed();
             session.setActive(false);
-            Log.add(this, "Phone call: stepped aside");
+            store.log("Phone call: stepped aside");
         } else if (!inCall() && onCall) {
             onCall = false;
             session.setActive(true);
-            Log.add(this, "Call over");
+            store.log("Call over");
             if (afterCall) ui.postDelayed(() -> { if (!inCall() && !hearing && !wantPlay) play(); }, 2000);
             else if (wake.isHeld()) wake.release();
             afterCall = false;
@@ -292,12 +441,12 @@ public class ReaderService extends Service {
         lastTap = twice ? 0 : now;
         if (hearing) { mark(); return; }
         if (afterSay != null && !twice) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
-        if (twice) { Log.add(this, "Two quick presses" + screen()); mark(); return; }
+        if (twice) { mark(); return; }
         if (playing()) { if (tapListens()) mark(true); else pause("Paused" + screen()); }
         else if (key != KeyEvent.KEYCODE_MEDIA_PAUSE) play();
     }
 
-    private boolean tapListens() { return getSharedPreferences("app", 0).getBoolean("tapnote", false); }
+    private boolean tapListens() { return store.prefs.getBoolean("tapnote", false); }
 
     void mark() { mark(false); }
 
@@ -306,10 +455,13 @@ public class ReaderService extends Service {
         if (inCall()) return;
         if (hearing) { if (ear != null) ear.stopListening(); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Log.add(this, "The microphone isn't allowed yet. Open the app and allow it.");
+            store.log("The microphone isn't allowed yet. Open the app and allow it.");
             if (tap) pause("Paused");
             return;
         }
+        if (paras.isEmpty()) return;
+        // A press in the first moments of a paragraph is nearly always about the one before.
+        noteAt = at > 0 && part == 0 && player != null && player.getCurrentPosition() < 1800 ? at - 1 : at;
         hearing = true;
         afterSay = null;
         fromTap = tap;
@@ -318,7 +470,7 @@ public class ReaderService extends Service {
         wake.acquire(6 * 60 * 60 * 1000L);
         if (player != null && player.isPlaying()) player.pause();
         changed();
-        earbud = getSharedPreferences("app", 0).getBoolean("earbud", false) && useEarbudMic(true);
+        earbud = store.prefs.getBoolean("earbud", false) && useEarbudMic(true);
         ui.postDelayed(this::listen, earbud ? 1500 : 350);
     }
 
@@ -329,7 +481,7 @@ public class ReaderService extends Service {
         ear = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this) : SpeechRecognizer.createSpeechRecognizer(this);
         ear.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle b) {
-                Log.add(ReaderService.this, "Listening" + screen());
+                store.log("Listening" + screen());
                 beep(ToneGenerator.TONE_PROP_BEEP);
             }
             @Override public void onBeginningOfSpeech() {}
@@ -372,16 +524,22 @@ public class ReaderService extends Service {
         }
     }
 
+    private void keep(String text) {
+        if (noteAt < 0 || noteAt >= paras.size()) return;
+        store.addNote(bookId, chapterId, noteAt, paras.get(noteAt), text);
+        store.log("Note saved" + screen() + ", " + text.split("\\s+").length + " words");
+    }
+
     private void heard(String text, String problem) {
         if (!hearing) return;
         stopEar();
         if (text.matches("(?i)(pause|stop|stop reading|pause reading)\\W*")) { rest("Paused by voice"); return; }
         if (!text.isEmpty()) {
-            Log.add(this, "NOTE on paragraph " + (at + 1) + screen() + ": \u201c" + text + "\u201d");
+            keep(text);
             say("Noted: " + text, this::play);
             return;
         } else {
-            Log.add(this, (problem == null ? "Heard nothing" : problem) + screen());
+            store.log((problem == null ? "Heard nothing" : problem) + screen());
             if (fromTap) { rest("Paused"); return; }
             say(problem != null && problem.contains("not installed") ? "Speech recognition isn't set up on this phone." : "I didn't catch that.", this::play);
         }
@@ -400,7 +558,7 @@ public class ReaderService extends Service {
     private void rest(String why) {
         if (wake.isHeld()) wake.release();
         savePlace();
-        Log.add(this, why);
+        store.log(why);
         changed();
     }
 
@@ -418,10 +576,10 @@ public class ReaderService extends Service {
         for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices())
             if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET) {
                 boolean ok = audio.setCommunicationDevice(d);
-                Log.add(this, ok ? "Using the earbud microphone" : "The earbud microphone was refused");
+                store.log(ok ? "Using the earbud microphone" : "The earbud microphone was refused");
                 return ok;
             }
-        Log.add(this, "No earbud microphone found");
+        store.log("No earbud microphone found");
         return false;
     }
 
@@ -443,13 +601,14 @@ public class ReaderService extends Service {
         boolean p = playing();
         return new Notification.Builder(this, "read")
                 .setSmallIcon(R.drawable.ic_note)
-                .setContentTitle(hearing ? "Listening to your note" : "Master Book")
-                .setContentText("Paragraph " + (at + 1) + " of " + paras.size())
+                .setContentTitle(hearing ? "Listening to your note" : chapterTitle.isEmpty() ? "Master Book" : chapterNo + ". " + chapterTitle)
+                .setContentText(bookTitle)
                 .setOngoing(p || hearing)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(PendingIntent.getActivity(this, 9, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
                 .addAction(new Notification.Action.Builder(icon(p ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play), p ? "Pause" : "Play", action(TOGGLE, 1)).build())
                 .addAction(new Notification.Action.Builder(icon(R.drawable.ic_note), "Marker", action(MARK, 2)).build())
+                .addAction(new Notification.Action.Builder(icon(android.R.drawable.ic_menu_close_clear_cancel), "Close", action(STOP, 3)).build())
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1))
                 .build();
     }
@@ -466,7 +625,7 @@ public class ReaderService extends Service {
             else startForeground(1, notification());
         } catch (RuntimeException e) {
             // The microphone can only be claimed while the app is open; a button press later keeps what it already has.
-            Log.add(this, "Background microphone refused: " + e.getClass().getSimpleName());
+            store.log("Background microphone refused: " + e.getClass().getSimpleName());
             if (Build.VERSION.SDK_INT >= 29) startForeground(1, notification(), types);
         }
     }
@@ -474,8 +633,8 @@ public class ReaderService extends Service {
     private void changed() {
         if (live != null) {
             session.setMetadata(new MediaMetadata.Builder()
-                    .putString(MediaMetadata.METADATA_KEY_TITLE, "Paragraph " + (at + 1))
-                    .putString(MediaMetadata.METADATA_KEY_ARTIST, "Master Book").build());
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, chapterTitle.isEmpty() ? "Master Book" : chapterNo + ". " + chapterTitle)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, bookTitle.isEmpty() ? "Master Book" : bookTitle).build());
             session.setPlaybackState(new PlaybackState.Builder()
                     .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_STOP
                             | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS)

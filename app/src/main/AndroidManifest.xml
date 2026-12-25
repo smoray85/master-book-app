@@ -17,6 +17,8 @@
     <application android:label="Master Book" android:icon="@drawable/ic_app" android:theme="@style/App" android:allowBackup="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            <intent-filter android:label="Add to Master Book"><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.DEFAULT"/><data android:scheme="content" android:mimeType="application/json"/></intent-filter>
+            <intent-filter android:label="Add to Master Book"><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="application/json"/></intent-filter>
         </activity>
         <service android:name=".ReaderService" android:exported="false" android:foregroundServiceType="mediaPlayback|microphone"/>
         <receiver android:name=".UpdateReceiver" android:exported="false"/>

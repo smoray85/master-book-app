@@ -11,7 +11,10 @@ android {
         targetSdk 35
         versionCode code
         versionName "0.${code}"
+        // Raise this whenever the screens start to need something new from the installed part.
+        buildConfigField "int", "SHELL", "1"
     }
+    sourceSets { main { assets.srcDirs = ["../site"] } }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     signingConfigs {

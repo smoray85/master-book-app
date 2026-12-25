@@ -1,0 +1,19 @@
+{
+ "format": "master-book",
+ "v": 1,
+ "id": "test-story",
+ "title": "Test story",
+ "color": 5,
+ "chapters": [
+  {
+   "id": "t1",
+   "title": "The girl and the pigeon",
+   "text": "Paragraph one. This is a test of reading with the screen off. If you can hear this, the voice is working. Turn your screen off now and keep listening.\n\nParagraph two. The night train left the station four minutes late, which bothered nobody except the conductor, who had never once been late for anything, including his own wedding, which he had attended by accident.\n\nParagraph three. In the last carriage, a girl with a red suitcase was teaching a pigeon to sit still. The pigeon was not a natural student. The girl was a very patient teacher, and she had brought a sandwich.\n\nParagraph four. This is a good place to try a note. Double tap your earbuds, wait for the beep, and say what you would change about the pigeon.\n\nParagraph five. Outside, the towns went by like beads on a string, each one lit for a moment and then gone. The conductor walked the length of the train, counting passengers, and came up with a different number every time.\n\nParagraph six. He counted again. There were eleven people, or there were twelve. The difference, he noticed, was always in the last carriage, and it always had something to do with the window.\n\nParagraph seven. If your screen is still off and you can hear this, that is the part the web page could not do. Try one more note here, from inside a pocket if you can.\n\nParagraph eight. The girl looked up from the pigeon. You're counting the reflection, she said. The conductor looked at the window, and the window, after a moment, looked away."
+  },
+  {
+   "id": "t2",
+   "title": "A short second chapter",
+   "text": "This is chapter two. If you heard the story move on to this by itself, chapters follow each other the way they should.\n\nYou can remove this test story whenever you like."
+  }
+ ]
+}
