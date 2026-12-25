@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
 
         text(v, "Master Book", 32, true);
         update = text(v, "Version " + BuildConfig.VERSION_NAME, 14, false);
-        text(v, "Test version. Connect your earbuds and press Play, then turn the screen off. Press next track to say a note.", 16, false);
+        text(v, "Test version. Connect your earbuds and press Play, then turn the screen off. Tap your earbuds, wait for the beep, and say a note. Say nothing and it just pauses.", 16, false);
         play = button(v, "Play", RED, Color.WHITE, 76, x -> send(ReaderService.TOGGLE));
         mark = button(v, "Marker", INK, Color.WHITE, 64, x -> send(ReaderService.MARK));
 
@@ -42,6 +42,15 @@ public class MainActivity extends Activity {
         mic.setChecked(p.getBoolean("earbud", false));
         mic.setOnCheckedChangeListener((x, on) -> p.edit().putBoolean("earbud", on).apply());
         if (Build.VERSION.SDK_INT >= 31) v.addView(mic);
+
+        CheckBox tap = new CheckBox(this);
+        tap.setText("A play or pause tap listens for a note");
+        tap.setTextSize(16);
+        tap.setTextColor(INK);
+        tap.setMinHeight(px(48));
+        tap.setChecked(p.getBoolean("tap", true));
+        tap.setOnCheckedChangeListener((x, on) -> p.edit().putBoolean("tap", on).apply());
+        v.addView(tap);
 
         state = text(v, "", 16, true);
         text(v, "What happened", 20, true);

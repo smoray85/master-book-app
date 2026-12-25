@@ -11,6 +11,7 @@ import android.media.session.PlaybackState;
 import android.os.*;
 import android.speech.*;
 import android.speech.tts.*;
+import android.view.KeyEvent;
 import java.io.File;
 import java.util.*;
 
@@ -29,7 +30,7 @@ public class ReaderService extends Service {
     private final Set<Integer> ready = new HashSet<>(), asked = new HashSet<>();
     private MediaSession session;
     private TextToSpeech tts;
-    private boolean ttsReady, wantPlay, hearing, focusPaused;
+    private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap;
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
@@ -59,6 +60,20 @@ public class ReaderService extends Service {
 
         session = new MediaSession(this, "MasterBook");
         session.setCallback(new MediaSession.Callback() {
+            @Override public boolean onMediaButtonEvent(Intent i) {
+                KeyEvent k = i.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                if (k == null) return super.onMediaButtonEvent(i);
+                if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
+                    Log.add(ReaderService.this, "Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
+                int c = k.getKeyCode();
+                boolean tap = c == KeyEvent.KEYCODE_MEDIA_PAUSE || c == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == KeyEvent.KEYCODE_HEADSETHOOK || c == KeyEvent.KEYCODE_MEDIA_PLAY;
+                // One tap while reading pauses and listens. Say something and it's a note; say nothing and it stays paused.
+                if (tap && tapListens() && (hearing || playing())) {
+                    if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0) mark(true);
+                    return true;
+                }
+                return super.onMediaButtonEvent(i);
+            }
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
@@ -214,13 +229,20 @@ public class ReaderService extends Service {
 
     /* ---- spoken notes ---- */
 
-    void mark() {
+    private boolean tapListens() { return getSharedPreferences("app", 0).getBoolean("tap", true); }
+
+    void mark() { mark(false); }
+
+    /** @param tap true when a plain play/pause tap started it, so silence means "just pause". */
+    void mark(boolean tap) {
         if (hearing) { if (ear != null) ear.stopListening(); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Log.add(this, "The microphone isn't allowed yet. Open the app and allow it.");
+            if (tap) pause("Paused");
             return;
         }
         hearing = true;
+        fromTap = tap;
         wantPlay = false;
         partial = "";
         wake.acquire(6 * 60 * 60 * 1000L);
@@ -278,14 +300,23 @@ public class ReaderService extends Service {
     private void heard(String text, String problem) {
         if (!hearing) return;
         stopEar();
+        if (text.matches("(?i)(pause|stop|stop reading|pause reading)\\W*")) { rest("Paused by voice"); return; }
         if (!text.isEmpty()) {
             Log.add(this, "NOTE on paragraph " + (at + 1) + screen() + ": \u201c" + text + "\u201d");
             beep(ToneGenerator.TONE_PROP_ACK);
         } else {
             Log.add(this, (problem == null ? "Heard nothing" : problem) + screen());
+            if (fromTap) { rest("Paused"); return; }
             beep(ToneGenerator.TONE_PROP_NACK);
         }
         ui.postDelayed(this::play, 900);
+    }
+
+    private void rest(String why) {
+        if (wake.isHeld()) wake.release();
+        savePlace();
+        Log.add(this, why);
+        changed();
     }
 
     private void stopEar() {
