@@ -29,7 +29,7 @@ public class MainActivity extends Activity {
 
         text(v, "Master Book", 32, true);
         update = text(v, "Version " + BuildConfig.VERSION_NAME, 14, false);
-        text(v, "Test version. Connect your earbuds and press Play, then turn the screen off. Short press: pause or play. Double tap or long press: wait for the beep and say a note.", 16, false);
+        text(v, "Test version. Connect your earbuds and press Play, then turn the screen off. Short press: pause or play. Double tap or long press: wait for the beep, then say a note. It reads your note back to you.", 16, false);
         play = button(v, "Play", RED, Color.WHITE, 76, x -> send(ReaderService.TOGGLE));
         mark = button(v, "Marker", INK, Color.WHITE, 64, x -> send(ReaderService.MARK));
 

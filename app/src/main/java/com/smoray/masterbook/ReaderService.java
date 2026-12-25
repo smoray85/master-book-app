@@ -30,7 +30,8 @@ public class ReaderService extends Service {
     private final Set<Integer> ready = new HashSet<>(), asked = new HashSet<>();
     private MediaSession session;
     private TextToSpeech tts;
-    private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap, onCall, afterCall;
+    private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap, onCall, afterCall, earbud;
+    private Runnable afterSay;
     private Object modeListener;
     private boolean pressed;
     private long lastTap;
@@ -108,8 +109,12 @@ public class ReaderService extends Service {
             tts.setLanguage(Locale.US);
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) {}
-                @Override public void onDone(String id) { ui.post(() -> made(Integer.parseInt(id))); }
+                @Override public void onDone(String id) {
+                    if (id.equals("say")) ui.post(() -> { if (afterSay != null) afterSay.run(); });
+                    else ui.post(() -> made(Integer.parseInt(id)));
+                }
                 @Override public void onError(String id) {
+                    if (id.equals("say")) { ui.post(() -> { if (afterSay != null) afterSay.run(); }); return; }
                     int n = Integer.parseInt(id);
                     ui.post(() -> { asked.remove(n); Log.add(ReaderService.this, "Voice error on paragraph " + (n + 1)); });
                 }
@@ -286,6 +291,7 @@ public class ReaderService extends Service {
         boolean twice = now - lastTap < 800;
         lastTap = twice ? 0 : now;
         if (hearing) { mark(); return; }
+        if (afterSay != null && !twice) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
         if (twice) { Log.add(this, "Two quick presses" + screen()); mark(); return; }
         if (playing()) { if (tapListens()) mark(true); else pause("Paused" + screen()); }
         else if (key != KeyEvent.KEYCODE_MEDIA_PAUSE) play();
@@ -305,14 +311,14 @@ public class ReaderService extends Service {
             return;
         }
         hearing = true;
+        afterSay = null;
         fromTap = tap;
         wantPlay = false;
         partial = "";
         wake.acquire(6 * 60 * 60 * 1000L);
         if (player != null && player.isPlaying()) player.pause();
         changed();
-        beep(ToneGenerator.TONE_PROP_BEEP);
-        boolean earbud = getSharedPreferences("app", 0).getBoolean("earbud", false) && useEarbudMic(true);
+        earbud = getSharedPreferences("app", 0).getBoolean("earbud", false) && useEarbudMic(true);
         ui.postDelayed(this::listen, earbud ? 1500 : 350);
     }
 
@@ -322,20 +328,26 @@ public class ReaderService extends Service {
         if (!local && !SpeechRecognizer.isRecognitionAvailable(this)) { heard("", "This phone has no speech recognition"); return; }
         ear = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this) : SpeechRecognizer.createSpeechRecognizer(this);
         ear.setRecognitionListener(new RecognitionListener() {
-            @Override public void onReadyForSpeech(Bundle b) { Log.add(ReaderService.this, "Listening" + screen()); }
+            @Override public void onReadyForSpeech(Bundle b) {
+                Log.add(ReaderService.this, "Listening" + screen());
+                beep(ToneGenerator.TONE_PROP_BEEP);
+            }
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float v) {}
             @Override public void onBufferReceived(byte[] b) {}
             @Override public void onEndOfSpeech() {}
-            @Override public void onPartialResults(Bundle b) { String t = best(b); if (!t.isEmpty()) partial = t; }
+            @Override public void onPartialResults(Bundle b) { String t = best(b); if (t.length() >= partial.length()) partial = t; }
             @Override public void onEvent(int t, Bundle b) {}
-            @Override public void onResults(Bundle b) { String t = best(b); heard(t.isEmpty() ? partial : t, null); }
+            @Override public void onResults(Bundle b) { String t = best(b); heard(t.length() * 2 < partial.length() ? partial : t, null); }
             @Override public void onError(int e) { heard(partial, "Speech error " + e + " (" + name(e) + ")"); }
         });
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 4000L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
                 .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         ear.startListening(i);
         earLimit = () -> heard(partial, "Listening took too long");
@@ -366,13 +378,23 @@ public class ReaderService extends Service {
         if (text.matches("(?i)(pause|stop|stop reading|pause reading)\\W*")) { rest("Paused by voice"); return; }
         if (!text.isEmpty()) {
             Log.add(this, "NOTE on paragraph " + (at + 1) + screen() + ": \u201c" + text + "\u201d");
-            beep(ToneGenerator.TONE_PROP_ACK);
+            say("Noted: " + text, this::play);
+            return;
         } else {
             Log.add(this, (problem == null ? "Heard nothing" : problem) + screen());
             if (fromTap) { rest("Paused"); return; }
-            beep(ToneGenerator.TONE_PROP_NACK);
+            say(problem != null && problem.contains("not installed") ? "Speech recognition isn't set up on this phone." : "I didn't catch that.", this::play);
         }
-        ui.postDelayed(this::play, 900);
+    }
+
+    /** Speaks a short message, then carries on. */
+    private void say(String text, Runnable then) {
+        Runnable[] once = new Runnable[1];
+        once[0] = () -> { if (afterSay == once[0]) { afterSay = null; ui.removeCallbacks(once[0]); if (!hearing && !inCall()) then.run(); } };
+        afterSay = once[0];
+        ui.postDelayed(once[0], 3000 + text.length() * 90L);
+        // Give the earbuds a moment to switch back from microphone quality.
+        ui.postDelayed(() -> { if (afterSay == once[0]) tts.speak(text, TextToSpeech.QUEUE_ADD, null, "say"); }, earbud ? 900 : 150);
     }
 
     private void rest(String why) {
@@ -405,7 +427,7 @@ public class ReaderService extends Service {
 
     private void beep(int tone) {
         try {
-            ToneGenerator t = new ToneGenerator(AudioManager.STREAM_MUSIC, 80);
+            ToneGenerator t = new ToneGenerator(hearing && earbud ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC, 85);
             t.startTone(tone, 200);
             ui.postDelayed(t::release, 600);
         } catch (RuntimeException ignored) { }
