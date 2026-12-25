@@ -41,6 +41,9 @@ jobs:
           KEYSTORE_FILE: ${{ runner.temp }}/key.p12
           KEYSTORE_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: gradle --no-daemon :app:assembleRelease -PversionCode=${{ github.run_number }}
+      - name: Practice build (no password yet, nothing is released)
+        if: steps.key.outputs.ok != 'yes'
+        run: gradle --no-daemon :app:assembleDebug -PversionCode=${{ github.run_number }}
       - name: Release
         if: steps.key.outputs.ok == 'yes'
         env:
