@@ -50,7 +50,9 @@ public class ReaderService extends Service {
     private AudioManager audio;
     private AudioFocusRequest focus;
     private int at, errors;
-    private String partial = "";
+    private String partial = "", heardSoFar = "";
+    private boolean finish;
+    private final Runnable quiet = () -> heard(heardSoFar, null);
     private Runnable earLimit;
 
     boolean playing() { return wantPlay && !hearing; }
@@ -411,7 +413,7 @@ public class ReaderService extends Service {
             onCall = true;
             afterCall = wantPlay || hearing || focusPaused;
             if (hearing) {
-                String said = partial;
+                String said = join(heardSoFar, partial);
                 stopEar();
                 if (!said.isEmpty()) keep(said);
             }
@@ -439,7 +441,7 @@ public class ReaderService extends Service {
         // Use the time the press happened, not when this app got around to it.
         long now = when > 0 ? when : SystemClock.uptimeMillis(), gap = now - lastTap;
         // After a press that paused the reading there's no rush: some earbuds send the second half of a double tap late.
-        boolean twice = lastTap > 0 && gap >= 0 && gap < (tapPaused ? 1500 : 800);
+        boolean twice = lastTap > 0 && gap >= 0 && gap < (tapPaused ? 2200 : 800);
         if (lastTap > 0 && gap < 5000) store.log("  " + gap + " ms after the last press" + (twice ? ", so a double tap" : ""));
         lastTap = twice ? 0 : now;
         if (hearing) { mark(); return; }
@@ -457,7 +459,7 @@ public class ReaderService extends Service {
     /** @param tap true when a plain play/pause tap started it, so silence means "just pause". */
     void mark(boolean tap) {
         if (inCall()) return;
-        if (hearing) { if (ear != null) ear.stopListening(); return; }
+        if (hearing) { finish = true; if (ear != null) ear.stopListening(); return; }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             store.log("The microphone isn't allowed yet. Open the app and allow it.");
             if (tap) pause("Paused");
@@ -467,6 +469,7 @@ public class ReaderService extends Service {
         // A press in the first moments of a paragraph is nearly always about the one before.
         noteAt = at > 0 && part == 0 && player != null && player.getCurrentPosition() < 1800 ? at - 1 : at;
         hearing = true;
+        finish = false;
         afterSay = null;
         fromTap = tap;
         wantPlay = false;
@@ -474,8 +477,13 @@ public class ReaderService extends Service {
         wake.acquire(6 * 60 * 60 * 1000L);
         if (player != null && player.isPlaying()) player.pause();
         changed();
-        earbud = store.prefs.getBoolean("earbud", false) && useEarbudMic(true);
-        ui.postDelayed(this::listen, earbud ? 1500 : 350);
+        heardSoFar = "";
+        earbud = false;
+        ui.postDelayed(() -> {
+            if (!hearing || inCall()) return;
+            earbud = store.prefs.getBoolean("earbud", false) && useEarbudMic(true);
+            ui.postDelayed(this::listen, earbud ? 1500 : 50);
+        }, 450);
     }
 
     private void listen() {
@@ -485,17 +493,18 @@ public class ReaderService extends Service {
         ear = local ? SpeechRecognizer.createOnDeviceSpeechRecognizer(this) : SpeechRecognizer.createSpeechRecognizer(this);
         ear.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle b) {
+                if (!heardSoFar.isEmpty()) return; // still the same note
                 store.log("Listening" + screen());
-                beep(ToneGenerator.TONE_PROP_BEEP);
+                readySignal();
             }
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float v) {}
             @Override public void onBufferReceived(byte[] b) {}
             @Override public void onEndOfSpeech() {}
-            @Override public void onPartialResults(Bundle b) { String t = best(b); if (t.length() >= partial.length()) partial = t; }
+            @Override public void onPartialResults(Bundle b) { String t = best(b); if (t.length() >= partial.length()) partial = t; if (!t.isEmpty()) ui.removeCallbacks(quiet); }
             @Override public void onEvent(int t, Bundle b) {}
-            @Override public void onResults(Bundle b) { String t = best(b); heard(t.length() * 2 < partial.length() ? partial : t, null); }
-            @Override public void onError(int e) { heard(partial, "Speech error " + e + " (" + name(e) + ")"); }
+            @Override public void onResults(Bundle b) { String t = best(b); piece(t.length() * 2 < partial.length() ? partial : t, null); }
+            @Override public void onError(int e) { piece(partial, "Speech error " + e + " (" + name(e) + ")"); }
         });
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -506,8 +515,52 @@ public class ReaderService extends Service {
                 .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
                 .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
         ear.startListening(i);
-        earLimit = () -> heard(partial, "Listening took too long");
-        ui.postDelayed(earLimit, 45000);
+        if (heardSoFar.isEmpty()) {
+            earLimit = () -> { heardSoFar = join(heardSoFar, partial); heard(heardSoFar, "Listening took too long"); };
+            ui.postDelayed(earLimit, 90000);
+        } else ui.postDelayed(quiet, 3000);
+    }
+
+    private static String join(String a, String b) { return (a + " " + b).trim(); }
+
+    /** One stretch of speech has ended. Listen for a little more, and finish once it stays quiet. */
+    private void piece(String text, String problem) {
+        if (!hearing) return;
+        ui.removeCallbacks(quiet);
+        partial = "";
+        if (text.isEmpty() || finish) { heard(join(heardSoFar, text), problem); return; }
+        heardSoFar = join(heardSoFar, text);
+        if (heardSoFar.matches("(?i)(pause|stop|stop reading|pause reading)\\W*")) { heard(heardSoFar, null); return; }
+        if (ear != null) { ear.destroy(); ear = null; }
+        listen();
+    }
+
+    /** "Talk now": a long clear tone sent to whichever microphone and speaker are in use, and a buzz in case it isn't heard. */
+    private void readySignal() {
+        try {
+            int rate = 16000, n = rate * 45 / 100;
+            short[] d = new short[n];
+            for (int k = 0; k < n; k++) {
+                double hz = k < n / 2 ? 740 : 1110, edge = Math.min(1, Math.min(k, n - k) / 160.0);
+                d[k] = (short) (Math.sin(2 * Math.PI * hz * k / rate) * 24000 * edge);
+            }
+            AudioTrack t = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(earbud ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build();
+            t.write(d, 0, n);
+            if (earbud && Build.VERSION.SDK_INT >= 31 && audio.getCommunicationDevice() != null) t.setPreferredDevice(audio.getCommunicationDevice());
+            t.play();
+            ui.postDelayed(() -> {
+                AudioDeviceInfo o = t.getRoutedDevice();
+                int st = earbud ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
+                store.log("  Beep went to " + (o == null ? "nowhere" : o.getProductName() + " (type " + o.getType() + ")") + ", volume " + audio.getStreamVolume(st) + " of " + audio.getStreamMaxVolume(st));
+            }, 200);
+            ui.postDelayed(t::release, 1200);
+        } catch (RuntimeException e) { store.log("The beep failed: " + e.getClass().getSimpleName()); }
+        try {
+            getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(180, 255), new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+        } catch (RuntimeException ignored) { }
     }
 
     private static String best(Bundle b) {
@@ -554,9 +607,9 @@ public class ReaderService extends Service {
         Runnable[] once = new Runnable[1];
         once[0] = () -> { if (afterSay == once[0]) { afterSay = null; ui.removeCallbacks(once[0]); if (!hearing && !inCall()) then.run(); } };
         afterSay = once[0];
-        ui.postDelayed(once[0], 3000 + text.length() * 90L);
+        ui.postDelayed(once[0], 5000 + text.length() * 90L);
         // Give the earbuds a moment to switch back from microphone quality.
-        ui.postDelayed(() -> { if (afterSay == once[0]) tts.speak(text, TextToSpeech.QUEUE_ADD, null, "say"); }, earbud ? 900 : 150);
+        ui.postDelayed(() -> { if (afterSay == once[0]) tts.speak(text, TextToSpeech.QUEUE_ADD, null, "say"); }, earbud ? 1700 : 150);
     }
 
     private void rest(String why) {
@@ -568,6 +621,7 @@ public class ReaderService extends Service {
 
     private void stopEar() {
         hearing = false;
+        ui.removeCallbacks(quiet);
         if (earLimit != null) ui.removeCallbacks(earLimit);
         if (ear != null) { ear.destroy(); ear = null; }
         useEarbudMic(false);
