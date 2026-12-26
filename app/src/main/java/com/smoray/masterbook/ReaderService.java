@@ -91,6 +91,7 @@ public class ReaderService extends Service {
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
                     store.log("Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
                 int c = k.getKeyCode();
+                if ((c == KeyEvent.KEYCODE_MEDIA_NEXT || c == KeyEvent.KEYCODE_MEDIA_PREVIOUS) && k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() > 0) return true; // still holding
                 boolean tap = c == KeyEvent.KEYCODE_MEDIA_PAUSE || c == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == KeyEvent.KEYCODE_HEADSETHOOK || c == KeyEvent.KEYCODE_MEDIA_PLAY;
                 if (!tap) return super.onMediaButtonEvent(i);
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0) {
@@ -108,7 +109,12 @@ public class ReaderService extends Service {
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
             @Override public void onSkipToNext() { if (!hearing) cue("caught"); mark(); }
-            @Override public void onSkipToPrevious() { hop(-1); }
+            @Override public void onSkipToPrevious() {
+                // The left earbud sends "previous" where the right sends "next", so both take a note unless that's turned off.
+                if (!store.prefs.getBoolean("eitherside", true)) { hop(-1); return; }
+                if (!hearing) cue("caught");
+                mark();
+            }
         }, ui);
         session.setActive(true);
         registerReceiver(link, new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED));
