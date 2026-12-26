@@ -40,10 +40,10 @@ public class ReaderService extends Service {
     private boolean ttsReady, wantPlay, hearing, focusPaused, fromTap, onCall, afterCall, earbud;
     private Runnable afterSay;
     private Object modeListener;
-    private boolean pressed;
+    private boolean pressed, tapPaused;
     private long lastTap;
     private int noteAt;
-    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); mark(); };
+    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); if (!hearing) beep(ToneGenerator.TONE_PROP_PROMPT); mark(); };
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
@@ -81,7 +81,7 @@ public class ReaderService extends Service {
                 if (k == null) return super.onMediaButtonEvent(i);
                 if (inCall()) return false; // the call gets the button
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
-                    if (store.prefs.getBoolean("logkeys", false)) store.log("Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
+                    store.log("Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
                 int c = k.getKeyCode();
                 boolean tap = c == KeyEvent.KEYCODE_MEDIA_PAUSE || c == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == KeyEvent.KEYCODE_HEADSETHOOK || c == KeyEvent.KEYCODE_MEDIA_PLAY;
                 if (!tap) return super.onMediaButtonEvent(i);
@@ -92,14 +92,14 @@ public class ReaderService extends Service {
                 } else if (k.getAction() == KeyEvent.ACTION_UP && pressed) {
                     ui.removeCallbacks(held);
                     pressed = false;
-                    tapped(c);
+                    tapped(c, k.getEventTime());
                 }
                 return true;
             }
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
-            @Override public void onSkipToNext() { mark(); }
+            @Override public void onSkipToNext() { if (!hearing) beep(ToneGenerator.TONE_PROP_PROMPT); mark(); }
             @Override public void onSkipToPrevious() { hop(-1); }
         }, ui);
         session.setActive(true);
@@ -435,13 +435,17 @@ public class ReaderService extends Service {
     /* ---- spoken notes ---- */
 
     /** Short press: pause or play. Two quick presses: a note, for earbuds that don't send "next track". */
-    private void tapped(int key) {
-        long now = SystemClock.elapsedRealtime();
-        boolean twice = now - lastTap < 800;
+    private void tapped(int key, long when) {
+        // Use the time the press happened, not when this app got around to it.
+        long now = when > 0 ? when : SystemClock.uptimeMillis(), gap = now - lastTap;
+        // After a press that paused the reading there's no rush: some earbuds send the second half of a double tap late.
+        boolean twice = lastTap > 0 && gap >= 0 && gap < (tapPaused ? 1500 : 800);
+        if (lastTap > 0 && gap < 5000) store.log("  " + gap + " ms after the last press" + (twice ? ", so a double tap" : ""));
         lastTap = twice ? 0 : now;
         if (hearing) { mark(); return; }
-        if (afterSay != null && !twice) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
-        if (twice) { mark(); return; }
+        if (twice) { tapPaused = false; beep(ToneGenerator.TONE_PROP_PROMPT); mark(); return; }
+        if (afterSay != null) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
+        tapPaused = playing();
         if (playing()) { if (tapListens()) mark(true); else pause("Paused" + screen()); }
         else if (key != KeyEvent.KEYCODE_MEDIA_PAUSE) play();
     }
