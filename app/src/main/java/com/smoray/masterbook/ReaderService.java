@@ -41,9 +41,15 @@ public class ReaderService extends Service {
     private Runnable afterSay;
     private Object modeListener;
     private boolean pressed, tapPaused;
-    private long lastTap;
+    private long lastTap, markAt;
+    private boolean linked;
+    private final BroadcastReceiver link = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            linked = i.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1) == AudioManager.SCO_AUDIO_STATE_CONNECTED;
+        }
+    };
     private int noteAt;
-    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); if (!hearing) beep(ToneGenerator.TONE_PROP_PROMPT); mark(); };
+    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); if (!hearing) cue("caught"); mark(); };
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
@@ -101,10 +107,11 @@ public class ReaderService extends Service {
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
-            @Override public void onSkipToNext() { if (!hearing) beep(ToneGenerator.TONE_PROP_PROMPT); mark(); }
+            @Override public void onSkipToNext() { if (!hearing) cue("caught"); mark(); }
             @Override public void onSkipToPrevious() { hop(-1); }
         }, ui);
         session.setActive(true);
+        registerReceiver(link, new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED));
 
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(speech())
@@ -161,6 +168,7 @@ public class ReaderService extends Service {
         player = null;
         if (tts != null) tts.shutdown();
         audio.abandonAudioFocusRequest(focus);
+        unregisterReceiver(link);
         if (Build.VERSION.SDK_INT >= 31 && modeListener != null) audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) modeListener);
         session.release();
         if (wake.isHeld()) wake.release();
@@ -445,7 +453,7 @@ public class ReaderService extends Service {
         if (lastTap > 0 && gap < 5000) store.log("  " + gap + " ms after the last press" + (twice ? ", so a double tap" : ""));
         lastTap = twice ? 0 : now;
         if (hearing) { mark(); return; }
-        if (twice) { tapPaused = false; beep(ToneGenerator.TONE_PROP_PROMPT); mark(); return; }
+        if (twice) { tapPaused = false; cue("caught"); mark(); return; }
         if (afterSay != null) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
         tapPaused = playing();
         if (playing()) { if (tapListens()) mark(true); else pause("Paused" + screen()); }
@@ -481,9 +489,19 @@ public class ReaderService extends Service {
         earbud = false;
         ui.postDelayed(() -> {
             if (!hearing || inCall()) return;
+            linked = false;
             earbud = store.prefs.getBoolean("earbud", false) && useEarbudMic(true);
-            ui.postDelayed(this::listen, earbud ? 1500 : 50);
-        }, 450);
+            markAt = SystemClock.elapsedRealtime();
+            if (earbud) waitForLink(); else listen();
+        }, 260);
+    }
+
+    /** Starts listening the moment the earbud microphone is connected, instead of after a fixed wait. */
+    private void waitForLink() {
+        if (!hearing || inCall()) return;
+        long waited = SystemClock.elapsedRealtime() - markAt;
+        if (linked || waited > 2000) { store.log("  Earbud microphone ready in " + waited + " ms" + (linked ? "" : " (gave up waiting)")); listen(); }
+        else ui.postDelayed(this::waitForLink, 60);
     }
 
     private void listen() {
@@ -495,7 +513,8 @@ public class ReaderService extends Service {
             @Override public void onReadyForSpeech(Bundle b) {
                 if (!heardSoFar.isEmpty()) return; // still the same note
                 store.log("Listening" + screen());
-                readySignal();
+                cue("ready");
+                buzz();
             }
             @Override public void onBeginningOfSpeech() {}
             @Override public void onRmsChanged(float v) {}
@@ -535,31 +554,45 @@ public class ReaderService extends Service {
         listen();
     }
 
-    /** "Talk now": a long clear tone sent to whichever microphone and speaker are in use, and a buzz in case it isn't heard. */
-    private void readySignal() {
+    /**
+     * Plays one of the short sounds. They're lists of [pitch, milliseconds, loudness 0 to 1] chosen on the
+     * settings screen, so new sounds don't need a new install.
+     */
+    void cue(String which) {
+        String soft = "{\"caught\":[[330,160,0.16]],\"ready\":[[523,150,0.2],[659,260,0.2]]}";
         try {
-            int rate = 16000, n = rate * 45 / 100;
-            short[] d = new short[n];
-            for (int k = 0; k < n; k++) {
-                double hz = k < n / 2 ? 740 : 1110, edge = Math.min(1, Math.min(k, n - k) / 160.0);
-                d[k] = (short) (Math.sin(2 * Math.PI * hz * k / rate) * 24000 * edge);
+            String set = store.prefs.getString("sounds", "");
+            JSONArray notes = new JSONObject(set.isEmpty() ? soft : set).optJSONArray(which);
+            if (notes == null || notes.length() == 0) return;
+            int rate = 24000, n = 0;
+            for (int k = 0; k < notes.length(); k++) n += rate * Math.min(1500, notes.getJSONArray(k).getInt(1)) / 1000;
+            short[] d = new short[n + rate / 10];
+            int o = 0;
+            for (int k = 0; k < notes.length(); k++) {
+                double hz = notes.getJSONArray(k).getDouble(0), loud = Math.max(0, Math.min(1, notes.getJSONArray(k).getDouble(2)));
+                int len = rate * Math.min(1500, notes.getJSONArray(k).getInt(1)) / 1000;
+                for (int x = 0; x < len; x++) {
+                    double t = (double) x / rate, fade = Math.min(1, x / 240.0) * Math.exp(-4.0 * x / len) * Math.min(1, (len - x) / 240.0);
+                    d[o + x] = (short) (30000 * loud * fade * (Math.sin(2 * Math.PI * hz * t) * 0.85 + Math.sin(4 * Math.PI * hz * t) * 0.15));
+                }
+                o += len;
             }
+            boolean mic = hearing && earbud;
             AudioTrack t = new AudioTrack.Builder()
-                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(earbud ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(mic ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
                     .setAudioFormat(new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                    .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(n * 2).build();
-            t.write(d, 0, n);
-            if (earbud && Build.VERSION.SDK_INT >= 31 && audio.getCommunicationDevice() != null) t.setPreferredDevice(audio.getCommunicationDevice());
+                    .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(d.length * 2).build();
+            t.write(d, 0, d.length);
+            if (mic && Build.VERSION.SDK_INT >= 31 && audio.getCommunicationDevice() != null) t.setPreferredDevice(audio.getCommunicationDevice());
             t.play();
-            ui.postDelayed(() -> {
-                AudioDeviceInfo o = t.getRoutedDevice();
-                int st = earbud ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC;
-                store.log("  Beep went to " + (o == null ? "nowhere" : o.getProductName() + " (type " + o.getType() + ")") + ", volume " + audio.getStreamVolume(st) + " of " + audio.getStreamMaxVolume(st));
-            }, 200);
-            ui.postDelayed(t::release, 1200);
-        } catch (RuntimeException e) { store.log("The beep failed: " + e.getClass().getSimpleName()); }
+            ui.postDelayed(t::release, d.length * 1000L / rate + 700);
+        } catch (Exception e) { store.log("A sound failed: " + e.getClass().getSimpleName()); }
+    }
+
+    private void buzz() {
+        if (!store.prefs.getBoolean("buzz", true)) return;
         try {
-            getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(180, 255), new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+            getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(120, 180), new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
         } catch (RuntimeException ignored) { }
     }
 
@@ -639,14 +672,6 @@ public class ReaderService extends Service {
             }
         store.log("No earbud microphone found");
         return false;
-    }
-
-    private void beep(int tone) {
-        try {
-            ToneGenerator t = new ToneGenerator(hearing && earbud ? AudioManager.STREAM_VOICE_CALL : AudioManager.STREAM_MUSIC, 85);
-            t.startTone(tone, 200);
-            ui.postDelayed(t::release, 600);
-        } catch (RuntimeException ignored) { }
     }
 
     /* ---- lock screen and notification ---- */

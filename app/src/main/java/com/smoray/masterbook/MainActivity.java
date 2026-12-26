@@ -165,6 +165,7 @@ public class MainActivity extends Activity {
                 o.put("book", book).put("chapter", chapter).put("p", r != null && !r.book().isEmpty() ? r.position() : store.spot(book, chapter));
                 o.put("voice", store.prefs.getString("voice", "")).put("rate", (double) store.prefs.getFloat("rate", 1f));
                 for (String k : new String[]{"earbud", "tapnote", "logkeys"}) o.put(k, store.prefs.getBoolean(k, false));
+                o.put("buzz", store.prefs.getBoolean("buzz", true)).put("sounds", store.prefs.getString("sounds", ""));
                 o.put("mic", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED);
                 o.put("app", BuildConfig.VERSION_NAME).put("shell", BuildConfig.SHELL).put("screens", screens.version()).put("newer", newer);
                 return o.put("phone", Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE).toString();
@@ -215,7 +216,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void setVoice(String name) { store.prefs.edit().putString("voice", name).apply(); changed(); }
         @JavascriptInterface public void setRate(float r) { store.prefs.edit().putFloat("rate", Math.max(.6f, Math.min(2f, r))).apply(); changed(); }
-        @JavascriptInterface public void setOption(String k, boolean on) { if (Arrays.asList("earbud", "tapnote", "logkeys").contains(k)) store.prefs.edit().putBoolean(k, on).apply(); }
+        @JavascriptInterface public void setOption(String k, boolean on) { if (Arrays.asList("earbud", "tapnote", "logkeys", "buzz").contains(k)) store.prefs.edit().putBoolean(k, on).apply(); }
+        @JavascriptInterface public void setSounds(String json) { store.prefs.edit().putString("sounds", json).apply(); }
+        @JavascriptInterface public void trySound(String which) { ui.post(() -> { if (ReaderService.live != null) ReaderService.live.cue(which); else tell("problem", "Press play on a chapter once, then try the sounds."); }); }
         private void changed() { ui.post(() -> { if (ReaderService.live != null) ReaderService.live.settingsChanged(); }); }
 
         @JavascriptInterface public void pickFile() {

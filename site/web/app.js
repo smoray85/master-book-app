@@ -12,6 +12,8 @@ let S=J(Native.state(),{}),B=J(Native.library(),[]),N=J(Native.notes(),[]),V={s:
 
 let tt;const toast=(m,ms=5000)=>{const t=$('toast');t.textContent=m;t.hidden=false;clearTimeout(tt);tt=setTimeout(()=>t.hidden=true,ms)};
 const book=id=>B.find(b=>b.id===id),chap=(b,id)=>b?.chapters.find(c=>c.id===id);
+const SOUNDS={soft:['Soft chime',{caught:[[330,160,.16]],ready:[[523,150,.2],[659,260,.2]]}],wood:['Quiet knock',{caught:[[180,70,.35]],ready:[[240,70,.35],[240,90,.35]]}],low:['Low hum',{caught:[[196,200,.2]],ready:[[262,380,.24]]}],bell:['Small bell',{caught:[[784,120,.08]],ready:[[1047,420,.12]]}],off:['No sound, buzz only',{caught:[],ready:[]}]};
+const mySound=()=>Object.keys(SOUNDS).find(k=>JSON.stringify(SOUNDS[k][1])===S.sounds)||'soft';
 const mins=w=>{const m=w/150/(S.rate||1);return m<60?Math.max(1,Math.round(m))+' min':(m/60).toFixed(1)+' hours'};
 const pull=()=>{S=J(Native.state(),S);N=J(Native.notes(),N)};
 const isNow=()=>S.book===V.book&&S.chapter===V.chapter;
@@ -71,8 +73,8 @@ function voiceList(){const l=J(Native.voices(),[]).sort((a,b)=>a.place.localeCom
   return l.map(v=>{n[v.place]=(n[v.place]||0)+1;return{...v,label:`${v.place||'English'} ${n[v.place]}${v.online?' (needs internet)':''}`}}).sort((a,b)=>(b.place==='United States')-(a.place==='United States'))}
 function vSet(){const vs=voiceList(),sw=(k,t,d)=>`<label class="sw"><span>${t}<small>${d}</small></span><input type="checkbox" data-o="${k}"${S[k]?' checked':''}></label>`;
   return `<div class="pad"><h1>Settings</h1><div class="card"><h3>Voice</h3><label class="f">Reader<select id="voice"><option value="">Phone’s own choice</option>${vs.map(v=>`<option value="${h(v.name)}"${v.name===S.voice?' selected':''}>${h(v.label)}</option>`).join('')}</select></label><label class="f">Speed<select id="rate">${[.7,.85,1,1.15,1.3,1.5,1.75].map(r=>`<option value="${r}"${Math.abs(r-S.rate)<.01?' selected':''}>${r}×</option>`).join('')}</select></label><p class="soft">Pick one to hear it. More voices are in your phone’s Text-to-speech settings.</p></div>
-<div class="card"><h3>Earbuds</h3>${sw('earbud','Use the earbud microphone','Hears you with the phone in a pocket. The signal to talk takes about two seconds.')}${sw('tapnote','Short press also listens','Say nothing and it stays paused.')}
-<table><tr><td>Short press</td><td>Pause or play</td></tr><tr><td>Double tap</td><td>A tone right away, then two rising notes and a buzz. Talk after the buzz.</td></tr><tr><td>Triple tap</td><td>Back one paragraph</td></tr><tr><td>During a call</td><td>Answer and hang up</td></tr></table></div>
+<div class="card"><h3>Earbuds</h3>${sw('earbud','Use the earbud microphone','Hears you with the phone in a pocket. The signal to talk takes about two seconds.')}<label class="f">Signal sounds<select id="snd">${Object.entries(SOUNDS).map(([k,v])=>`<option value="${k}"${k===mySound()?' selected':''}>${v[0]}</option>`).join('')}</select></label><div class="row"><button data-a="snd" data-id="caught">Hear “got it”</button><button data-a="snd" data-id="ready">Hear “talk now”</button></div>${sw('buzz','Buzz when it’s time to talk','A short vibration along with the sound.')}${sw('tapnote','Short press also listens','Say nothing and it stays paused.')}
+<table><tr><td>Short press</td><td>Pause or play</td></tr><tr><td>Double tap</td><td>One sound for “got it,” then another for “talk now.”</td></tr><tr><td>Triple tap</td><td>Back one paragraph</td></tr><tr><td>During a call</td><td>Answer and hang up</td></tr></table></div>
 <div class="card"><h3>Updates</h3><p>Screens ${S.screens}, app ${h(S.app)}. New screens arrive by themselves when you open the app.</p>${S.newer?`<button class="red" data-a="install">Install version ${h(S.newer)}</button>`:'<button data-a="check">Check now</button>'}</div>
 <details class="card"><summary style="font-weight:600">If something goes wrong</summary><pre>${h(Native.log()||'Nothing recorded yet.')}</pre><div class="row"><button data-a="copylog">Copy for Claude</button><button class="bare" data-a="clearlog">Clear</button></div></details></div>`}
 
@@ -108,10 +110,11 @@ const A={
     const text='MASTER BOOK NOTES\n'+JSON.stringify({format:'master-book-notes',v:1,book:id,notes:l.map(n=>({id:n.id,chapter:n.chapter,p:n.p,quote:n.quote.slice(0,240),text:n.text}))});Native.copy(text);
     sheet(`<div><h2>Your notes are copied</h2><ol><li>Press the button below to open your book app.</li><li>Touch and hold the box there, then tap <b>Paste</b>.</li><li>Press <b>Fix everything</b>, and Claude makes the changes.</li><li>Press <b>Send to phone app</b> to bring the new version back here.</li></ol><button class="red" id="yes">Open my book app</button><button data-a="shut">Not now</button></div>`);
     $('yes').onclick=()=>{Native.sentNotes(JSON.stringify(l.map(n=>n.id)),true);dlg.close();pull();render();Native.openLink(BOOKAPP+'#phone-notes')}},
+  snd(k){Native.trySound(k)},
   copylog(){Native.copy(`${S.phone}, app ${S.app}, screens ${S.screens}\n${Native.log()}`);toast('Copied. Paste it to Claude.')},clearlog(){Native.clearLog();render()}};
 const listen2=i=>{if(isNow()&&!S.playing){Native.open(V.book,V.chapter,i)}else listen(V.book,V.chapter,i)};
 document.addEventListener('click',e=>{const x=e.target.closest('[data-a]');if(x)A[x.dataset.a]?.(x.dataset.id)});
-document.addEventListener('change',e=>{const x=e.target;if(x.id==='voice'){Native.setVoice(x.value);pull();Native.tryVoice(x.value)}else if(x.id==='rate'){Native.setRate(+x.value);pull()}else if(x.dataset.o){Native.setOption(x.dataset.o,x.checked);pull()}});
+document.addEventListener('change',e=>{const x=e.target;if(x.id==='voice'){Native.setVoice(x.value);pull();Native.tryVoice(x.value)}else if(x.id==='snd'){Native.setSounds(JSON.stringify(SOUNDS[x.value][1]));pull();Native.trySound('ready')}else if(x.id==='rate'){Native.setRate(+x.value);pull()}else if(x.dataset.o){Native.setOption(x.dataset.o,x.checked);pull()}});
 let first=null;try{first=JSON.parse(sessionStorage.v||'null')}catch{}
 if(first)V=first;render();Native.ready();
 }
