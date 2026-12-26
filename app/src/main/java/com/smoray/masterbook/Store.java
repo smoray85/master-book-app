@@ -52,6 +52,12 @@ final class Store {
 
     /* ---- books ---- */
 
+    static final String UPDATE = "MASTER BOOK UPDATE";
+    /** A whole book copied from the book app: the marker above, then the book file, zipped and written as base64. */
+    static String unpack(String clip) throws IOException {
+        return read(new java.util.zip.GZIPInputStream(new ByteArrayInputStream(java.util.Base64.getMimeDecoder().decode(clip.substring(UPDATE.length()).trim()))));
+    }
+
     synchronized String importBook(String text) throws Exception {
         JSONObject in = new JSONObject(text);
         if (!"master-book".equals(in.optString("format"))) throw new JSONException("not a Master Book file");

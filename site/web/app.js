@@ -51,12 +51,12 @@ function vBooks(){
 ${S.mic===false?`<div class="card"><h3>Notes need the microphone</h3><p>Allow it so you can speak changes while you listen.</p><button class="go" data-a="mic">Allow microphone</button></div>`:''}
 ${last?`<button class="keep" data-a="cont" data-id="${h(last.id)}"><span><span>Keep listening</span><b>${h(lc.title)}</b><span>${h(last.title)}, chapter ${lc.n}</span></span><i>${I.play}</i></button>`:''}
 ${Object.entries(groups).sort((a,b)=>a[0]?b[0]?a[0].localeCompare(b[0]):-1:1).map(([g,l])=>`<section class="shelf">${g?`<h2>${h(g)}</h2>`:''}<div class="books">${l.map(b=>`<button class="sp" data-a="book" data-id="${h(b.id)}" style="${cloth(b)}" aria-label="${h(b.title)}"><b>${h(b.title)}</b><i>${b.chapters.length}</i></button>`).join('')}</div></section>`).join('')}
-<button class="go" data-a="add">Add or update a book</button>
-${B.some(b=>b.id!=='test-story')?'':`<div class="card"><h3>Bring in your book</h3><ol><li>Open your book app in Chrome.</li><li>Open the book and go to <b>Chapters</b>.</li><li>Press <b>Send to phone app</b> and save the file.</li><li>Come back here, press <b>Add or update a book</b> and pick that file.</li></ol><button data-a="site">Open my book app</button></div>`}</div>`}
+<div class="row"><button class="go" data-a="latest">Get update from book app</button><button data-a="add">Add from a file</button></div>
+${B.some(b=>b.id!=='test-story')?'':`<div class="card"><h3>Bring in your book</h3><ol><li>Press the button below to open your book app.</li><li>Open the book and go to <b>Chapters</b>.</li><li>Press <b>Send to phone app</b>.</li><li>Come back here. The book appears by itself.</li></ol><button data-a="site">Open my book app</button></div>`}</div>`}
 function vBook(){const b=book(V.book);if(!b)return vBooks();const w=b.chapters.reduce((a,c)=>a+c.words,0);
   return `<div class="top" style="${cloth(b)}"><button data-a="tab" data-id="books">Back to books</button><h1>${h(b.title)}</h1><p>${b.chapters.length} chapters, about ${mins(w)}</p></div><div class="sheet"><div class="pad">
 <div>${b.chapters.map(c=>{const on=S.book===b.id&&S.chapter===c.id,p=on?S.p:c.p;return `<button class="ch${on?' on':''}" id="c-${h(c.id)}" data-a="listen" data-id="${h(c.id)}"><h3>${c.n}. ${h(c.title)}</h3><span class="soft">${on&&S.playing?'Playing':mins(c.words)}</span>${p>0?`<span class="bar"><div style="width:${Math.min(100,p/c.size*100)}%"></div></span>`:''}</button>`}).join('')}</div>
-<div class="row"><button data-a="add">Update this book</button><button class="bare" data-a="remove" data-id="${h(b.id)}">Remove from phone</button></div></div></div>`}
+<div class="row"><button data-a="latest">Get update from book app</button><button class="bare" data-a="remove" data-id="${h(b.id)}">Remove from phone</button></div></div></div>`}
 const scrollToChapter=id=>$('c-'+id)?.scrollIntoView({block:'center'});
 
 /* player */
@@ -88,7 +88,7 @@ function vSet(){const vs=voiceList(),sw=(k,t,d)=>`<label class="sw"><span>${t}<s
 /* messages from the app */
 window.fromApp=(what,text)=>{
   if(what==='problem')return toast(text,8000);
-  if(what==='book'){B=J(Native.library(),B);pull();shown='';go({s:'book',book:text});return toast((book(text)?.title||'Your book')+' is ready.')}
+  if(what==='book'){B=J(Native.library(),B);pull();shown='';go({s:'book',book:text});return toast((book(text)?.title||'Your book')+' is up to date.')}
   const at=S.chapter,was=isNow();pull();
   if(what==='update'){if(text)toast(text);if(!dlg.open&&(V.s==='books'||V.s==='set'))render();return}
   if(what==='voices'){if(V.s==='set')render();return}
@@ -126,7 +126,7 @@ const A={
       dlg.close();B=J(Native.library(),B);pull();listen(V.book,V.chapter,Math.min(at,J(Native.chapter(V.book,V.chapter),[]).length-1));toast('Changed. It will go to Claude’s copy with your notes.',3500)}},
   menu(i){const t=paras[i];sheet(`<div><h2>This paragraph</h2><blockquote>${h(t.length>200?t.slice(0,200)+'…':t)}</blockquote><button class="go" id="m1">Edit it myself</button><button id="m2" style="background:#efe8f4">Make a marker here</button><button id="m3" style="background:#efe8f4">Play from here</button><button class="bare" data-a="shut">Cancel</button></div>`);$('m1').onclick=()=>{dlg.close();A.hand(i)};$('m2').onclick=()=>{dlg.close();A.marker(i)};$('m3').onclick=()=>{dlg.close();listen2(+i)}},
   undoedit(id){const n=N.find(x=>x.id===id);if(!Native.undoEdit(id,n.book))return toast('That paragraph has changed again since, so it can’t be undone here.');B=J(Native.library(),B);pull();shown='';render();toast('Your original words are back.')},
-  add(){Native.pickFile()},site(){Native.openLink(BOOKAPP)},mic(){Native.allowMic()},install(){Native.installApp()},check(){toast('Checking…');Native.checkUpdates()},
+  add(){Native.pickFile()},latest(){Native.getCopied()},site(){Native.openLink(BOOKAPP)},mic(){Native.allowMic()},install(){Native.installApp()},check(){toast('Checking…');Native.checkUpdates()},
   remove(id){sure(`Remove ${book(id)?.title}?`,'It comes off this phone only. Your notes stay, and the book in your Claude app isn’t touched.','Remove',()=>{Native.removeBook(id);B=J(Native.library(),[]);pull();go({s:'books'})})},
   hear(id){const n=full(N.find(x=>x.id===id)),ps=J(Native.chapter(n.book,n.chapter),[]),i=ps.indexOf(n.quote);listen(n.book,n.chapter,i<0?Math.min(n.p,ps.length-1):i)},
   hearedit(id){const n=N.find(x=>x.id===id),ps=J(Native.chapter(n.book,n.chapter),[]),f=n.text.split(/\n\s*\n/)[0].trim(),i=ps.indexOf(f);listen(n.book,n.chapter,i<0?Math.min(n.p,ps.length-1):i)},
@@ -135,7 +135,7 @@ const A={
   unsend(id){Native.sentNotes(JSON.stringify([id]),false);pull();render()},cleardone(id){sure('Delete all sent notes?','They were already sent to Claude. This can’t be undone.','Delete',()=>{N.filter(n=>n.book===id&&n.sent).forEach(n=>Native.deleteNote(n.id));pull();render()})},
   send(id){const l=N.filter(n=>n.book===id&&!n.sent&&(n.text||n.kind==='edit'||meta[n.id]?.tag==='Love it')).sort((a,b)=>a.at-b.at);if(!l.length)return toast('Those notes have no words yet. Edit them first.');
     const text='MASTER BOOK NOTES\n'+JSON.stringify({format:'master-book-notes',v:1,book:id,notes:l.map(full).map(n=>({id:n.id,chapter:n.chapter,p:n.p,quote:n.quote.slice(0,240),text:n.text,...(n.kind&&{kind:n.kind}),...(n.tag&&{tag:n.tag}),...(n.mode&&n.mode!=='spot'&&{mode:n.mode,len:n.len})}))});Native.copy(text);
-    sheet(`<div><h2>Your changes are copied</h2><ol><li>Press the button below to open your book app.</li><li>Touch and hold the box there, then tap <b>Paste</b>.</li><li>Press <b>Fix everything</b>, and Claude makes the changes.</li><li>Press <b>Send to phone app</b> to bring the new version back here.</li></ol><button class="red" id="yes">Open my book app</button><button data-a="shut">Not now</button></div>`);
+    sheet(`<div><h2>Your changes are copied</h2><ol><li>Press the button below to open your book app.</li><li>Touch and hold the box there, then tap <b>Paste</b>.</li><li>Press <b>Fix everything</b>, and Claude makes the changes.</li><li>When it’s done, press <b>Update my phone</b>, then come back here. The book updates by itself.</li></ol><button class="red" id="yes">Open my book app</button><button data-a="shut">Not now</button></div>`);
     $('yes').onclick=()=>{Native.sentNotes(JSON.stringify(l.map(n=>n.id)),true);dlg.close();pull();render();Native.openLink(BOOKAPP+'#phone-notes')}},
   snd(k){Native.trySound(k)},
   copylog(){Native.copy(`${S.phone}, app ${S.app}, screens ${S.screens}\n${Native.log()}`);toast('Copied. Paste it to Claude.')},clearlog(){Native.clearLog();render()}};

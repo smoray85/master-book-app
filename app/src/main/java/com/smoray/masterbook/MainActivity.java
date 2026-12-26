@@ -122,14 +122,45 @@ public class MainActivity extends Activity {
         if (u != null) bring(u);
     }
 
+    /**
+     * Picks up a book the book app has just copied. It looks by itself only for a day after this app opened the
+     * book app, and only at something copied since then, so it never reads anything else you copy.
+     */
+    @Override public void onWindowFocusChanged(boolean on) { super.onWindowFocusChanged(on); if (on) copied(false); }
+
+    private void copied(boolean asked) {
+        ClipboardManager m = getSystemService(ClipboardManager.class);
+        ClipDescription d = m.getPrimaryClipDescription();
+        long when = d == null ? 0 : d.getTimestamp(), left = store.prefs.getLong("away", 0);
+        boolean text = d != null && d.hasMimeType("text/*");
+        if (!asked && (!text || when <= left || System.currentTimeMillis() - left > 86_400_000L || when == store.prefs.getLong("clip", 0))) return;
+        ClipData c = text ? m.getPrimaryClip() : null;
+        CharSequence t = c == null || c.getItemCount() == 0 ? null : c.getItemAt(0).getText();
+        store.prefs.edit().putLong("clip", when).apply();
+        if (t == null || !t.toString().startsWith(Store.UPDATE)) {
+            if (asked) tell("problem", "No book is waiting yet. In your book app, press “Send to phone app”, then come back.");
+            return;
+        }
+        String s = t.toString();
+        new Thread(() -> {
+            try {
+                String id = store.importBook(Store.unpack(s));
+                ui.post(() -> { if (Build.VERSION.SDK_INT >= 28) m.clearPrimaryClip(); });
+                ready(id);
+            } catch (Exception e) { tell("problem", "The book didn't copy across completely. Your phone's copy is unchanged. Press “Send to phone app” again."); }
+        }).start();
+    }
+
+    private void ready(String id) {
+        ui.post(() -> { if (ReaderService.live != null) ReaderService.live.reload(id); if (pageReady) tell("book", id); else waiting = id; });
+    }
+
     private void bring(Uri u) {
         new Thread(() -> {
             try {
                 var in = getContentResolver().openInputStream(u);
                 if (in == null) throw new IOException();
-                String id = store.importBook(Store.read(in));
-                ui.post(() -> { if (ReaderService.live != null) ReaderService.live.reload(id); });
-                if (pageReady) tell("book", id); else waiting = id;
+                ready(store.importBook(Store.read(in)));
             } catch (Exception e) { tell("problem", "That file isn't a Master Book file. In your book app, use “Send to phone app” and open the file it saves."); }
         }).start();
     }
@@ -237,11 +268,14 @@ public class MainActivity extends Activity {
             store.removeBook(id);
         }
 
+        @JavascriptInterface public void getCopied() { ui.post(() -> copied(true)); }
+
         @JavascriptInterface public void copy(String text) { ui.post(() -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("Master Book", text))); }
 
         /** Opens the Claude book app in the browser. No other address is allowed. */
         @JavascriptInterface public void openLink(String url) {
             if (!url.startsWith("https://claude.ai/")) return;
+            store.prefs.edit().putLong("away", System.currentTimeMillis()).apply();
             ui.post(() -> {
                 Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try { startActivity(new Intent(i).setPackage("com.android.chrome")); }
