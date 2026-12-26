@@ -190,6 +190,9 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String notes() { return store.notesText(); }
         @JavascriptInterface public void addNote(String book, String chapter, int p, String quote, String text) { store.addNote(book, chapter, p, quote, text); }
+        @JavascriptInterface public int addEdit(String book, String chapter, int p, String from, String to) { int at = store.addEdit(book, chapter, p, from, to); if (at >= 0) fresh(book); return at; }
+        @JavascriptInterface public boolean undoEdit(String id, String book) { boolean ok = store.undoEdit(id); if (ok) fresh(book); return ok; }
+        private void fresh(String book) { ui.post(() -> { if (ReaderService.live != null) ReaderService.live.reload(book); }); }
         @JavascriptInterface public void editNote(String id, String text) { store.editNote(id, text); }
         @JavascriptInterface public void deleteNote(String id) { store.deleteNote(id); }
         @JavascriptInterface public void sentNotes(String ids, boolean sent) { store.sentNotes(ids, sent); }

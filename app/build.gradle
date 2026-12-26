@@ -12,7 +12,7 @@ android {
         versionCode code
         versionName "0.${code}"
         // Raise this whenever the screens start to need something new from the installed part.
-        buildConfigField "int", "SHELL", "3"
+        buildConfigField "int", "SHELL", "4"
     }
     sourceSets { main { assets.srcDirs = ["../site"] } }
     buildFeatures { buildConfig true }

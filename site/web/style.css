@@ -39,12 +39,13 @@ main{flex:1;overflow-y:auto;overscroll-behavior:contain}
 body.night{background:var(--plum);color:#f3ecf7}
 .night .top{padding-bottom:6px}.night .soft{color:#b9a9c9}
 #txt{font:19px/1.65 Lit,serif;padding:4px 16px 40vh;display:grid;gap:2px;max-width:640px;margin:auto}
-#txt p{padding:9px 12px;border-radius:10px;color:#cbbfd6;overflow-wrap:anywhere}
+#txt p{user-select:none;-webkit-user-select:none;padding:9px 12px;border-radius:10px;color:#cbbfd6;overflow-wrap:anywhere}
 #txt p.on{background:#4a3a14;color:#fff}#txt p.nt{box-shadow:inset 5px 0 var(--red)}
 #ctl{background:#170b22;padding:12px 14px 14px;display:grid;gap:10px;color:#fff}
 #ctl .r{display:grid;grid-template-columns:62px 78px 62px 1fr;gap:9px}
 #ctl button{background:#ffffff1f;color:#fff;height:66px;padding:0 8px}
 #ctl .play{background:var(--gold);color:var(--plum)}#ctl .mk{background:var(--red);font-size:19px;display:flex;align-items:center;justify-content:center;gap:8px}#ctl .mk svg{margin:0}
+#ctl .r2{display:grid;grid-template-columns:1fr 1fr;gap:9px}#ctl .r2 button{height:46px;min-height:46px;font-size:16px}
 #ctl.ear .mk{background:#fff;color:var(--red)}
 /* mini + tabs */
 #mini{background:var(--plum);color:#fff;display:flex;gap:10px;align-items:center;padding:8px 14px;border-top:1px solid #ffffff30}
@@ -64,5 +65,6 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 Fig,sans-serif;mar
 table{width:100%;border-collapse:collapse;font-size:16px}td{padding:8px 0;border-top:1px solid var(--line);vertical-align:top}td:first-child{font-weight:600;padding-right:14px;width:42%}
 ol{margin:0;padding-left:22px;display:grid;gap:6px}
 #toast{position:fixed;left:16px;right:16px;top:14px;margin:auto;max-width:520px;background:#170b22;color:#fff;border:1px solid #ffffff40;border-radius:12px;padding:13px 16px;z-index:9}
+.night dialog .soft{color:var(--soft)}
 dialog{border:0;border-radius:16px;padding:20px;width:min(520px,calc(100vw - 28px));color:var(--plum);max-height:86vh;overflow:auto}dialog::backdrop{background:#120b20b0}dialog form,dialog>div{display:grid;gap:14px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
