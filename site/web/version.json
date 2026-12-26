@@ -1,13 +1,13 @@
 {
- "v": 6,
+ "v": 7,
  "shell": 4,
  "files": {
-  "app.js": "29e24dc6f814e47c65cba0fb80aab8b45b8328223a1fb827529263b1466cbec3",
+  "app.js": "c5b1d82e697d637a773177616d35963084dd40a88010021ec665b8449609f5d1",
   "figtree.woff2": "85d7f36bea5381fb9d47b8bf214dcac04a358c7f8676cb186cf0ecbc4ca3968f",
   "fonts-LICENSE.txt": "52d29ed532b08e228641acd37d9b5da3305716c7a7e0b996d5db356eccbc4faa",
   "index.html": "f3c0c7f43a28848d1bc322f0c55753cc6a839a962e8faa3d5ae96c0472d10ccb",
   "literata.woff2": "f57ea3a11f858436f310a198ff7b5a4885da3b308fc7d2a60b3964f57a4bbdb1",
-  "style.css": "214c82cdcee8199893e34fdd28e5f98ffa59af91e7ab35de074c7800d1af0687",
+  "style.css": "861895bf7a49fae76c0c3ff508b8fdf200fc67403302df6a2f136dbf29020823",
   "young.woff2": "6ba68b9927ad2a640d32cbea050ffc2b5d0ae6cbaa785afe470da9d6bf0ef39f"
  }
 }

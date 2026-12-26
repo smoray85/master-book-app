@@ -68,3 +68,5 @@ ol{margin:0;padding-left:22px;display:grid;gap:6px}
 .night dialog .soft{color:var(--soft)}
 dialog{border:0;border-radius:16px;padding:20px;width:min(520px,calc(100vw - 28px));color:var(--plum);max-height:86vh;overflow:auto}dialog::backdrop{background:#120b20b0}dialog form,dialog>div{display:grid;gap:14px}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important}}
+.lt{background:#efe8f4}#mq{white-space:pre-wrap;max-height:24vh;overflow:auto}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips label{position:relative}.chips input{position:absolute;opacity:0;inset:0}.chips span{display:block;padding:9px 13px;border:1.5px solid var(--line);border-radius:10px;font-weight:500;font-size:16px}.chips input:checked+span{background:var(--plum);color:#fff;border-color:var(--plum)}.chips input:focus-visible+span{outline:3px solid #2447c8}
