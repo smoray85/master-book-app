@@ -16,6 +16,7 @@ import java.io.File;
 import java.security.MessageDigest;
 import java.util.*;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
@@ -24,7 +25,7 @@ import org.json.JSONObject;
  * treats it as this app's own media and sends the earbud buttons here.
  */
 public class ReaderService extends Service {
-    static final String OPEN = "open", PLAY = "play", BACK = "back", NEXT = "next", TOGGLE = "toggle", MARK = "mark", STOP = "stop";
+    static final String OPEN = "open", PLAY = "play", BACK = "back", NEXT = "next", TOGGLE = "toggle", TEST = "test", MARK = "mark", STOP = "stop";
     static ReaderService live;
     static Runnable onChange;
 
@@ -42,14 +43,34 @@ public class ReaderService extends Service {
     private Object modeListener;
     private boolean pressed, tapPaused;
     private long lastTap, markAt;
-    private boolean linked;
+    private boolean linked, unplugged;
+    /** While buttons are being set up, presses are only reported to the screen. */
+    boolean testing;
+    String lastKey = "";
+    int keyCount;
+    private String pressSig = "";
+    private long pressAt;
+    private final Runnable testOver = () -> test(false);
+    private final BroadcastReceiver noisy = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            store.log("Headphones disconnected" + screen());
+            afterCall = false;
+            focusPaused = false;
+            if (hearing) { unplugged = true; return; }
+            boolean speaking = afterSay != null;
+            afterSay = null;
+            if (speaking && tts != null) tts.stop();
+            if (wantPlay) pause("Paused so it doesn't play out loud");
+            else if (speaking) rest("Paused so it doesn't play out loud");
+        }
+    };
     private final BroadcastReceiver link = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             linked = i.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1) == AudioManager.SCO_AUDIO_STATE_CONNECTED;
         }
     };
     private int noteAt;
-    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); if (!hearing) cue("caught"); mark(); };
+    private final Runnable held = () -> { pressed = false; store.log("Long press" + screen()); press("hold"); };
     private MediaPlayer player;
     private SpeechRecognizer ear;
     private PowerManager.WakeLock wake;
@@ -89,12 +110,13 @@ public class ReaderService extends Service {
                 if (k == null) return super.onMediaButtonEvent(i);
                 if (inCall()) return false; // the call gets the button
                 if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0)
-                    store.log("Earbuds sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
+                    store.log("Headphones sent: " + KeyEvent.keyCodeToString(k.getKeyCode()).replace("KEYCODE_", "") + screen());
                 int c = k.getKeyCode();
-                if ((c == KeyEvent.KEYCODE_MEDIA_NEXT || c == KeyEvent.KEYCODE_MEDIA_PREVIOUS) && k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() > 0) return true; // still holding
-                boolean tap = c == KeyEvent.KEYCODE_MEDIA_PAUSE || c == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || c == KeyEvent.KEYCODE_HEADSETHOOK || c == KeyEvent.KEYCODE_MEDIA_PLAY;
-                if (!tap) return super.onMediaButtonEvent(i);
-                if (k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0) {
+                String sig = Keys.signal(c);
+                if (sig == null) return super.onMediaButtonEvent(i);
+                boolean down = k.getAction() == KeyEvent.ACTION_DOWN && k.getRepeatCount() == 0;
+                if (!sig.equals("tap")) { if (down) press(sig); return true; }
+                if (down) {
                     ui.removeCallbacks(held);
                     pressed = true;
                     ui.postDelayed(held, 650);
@@ -108,16 +130,12 @@ public class ReaderService extends Service {
             @Override public void onPlay() { play(); }
             @Override public void onPause() { pause("Paused from a button"); }
             @Override public void onStop() { pause("Stopped from a button"); }
-            @Override public void onSkipToNext() { if (!hearing) cue("caught"); mark(); }
-            @Override public void onSkipToPrevious() {
-                // The left earbud sends "previous" where the right sends "next", so both take a note unless that's turned off.
-                if (!store.prefs.getBoolean("eitherside", true)) { hop(-1); return; }
-                if (!hearing) cue("caught");
-                mark();
-            }
+            @Override public void onSkipToNext() { press("next"); }
+            @Override public void onSkipToPrevious() { press("prev"); }
         }, ui);
         session.setActive(true);
         registerReceiver(link, new IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED));
+        registerReceiver(noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
 
         focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(speech())
@@ -162,6 +180,7 @@ public class ReaderService extends Service {
             case NEXT: hop(1); break;
             case TOGGLE: if (playing()) pause("Paused"); else { ensure(); play(); } break;
             case MARK: mark(); break;
+            case TEST: test(true); break;
             case STOP: pause("Closed"); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); break;
         }
         return START_NOT_STICKY;
@@ -175,6 +194,8 @@ public class ReaderService extends Service {
         if (tts != null) tts.shutdown();
         audio.abandonAudioFocusRequest(focus);
         unregisterReceiver(link);
+        unregisterReceiver(noisy);
+        ui.removeCallbacksAndMessages(null);
         if (Build.VERSION.SDK_INT >= 31 && modeListener != null) audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) modeListener);
         session.release();
         if (wake.isHeld()) wake.release();
@@ -450,6 +471,78 @@ public class ReaderService extends Service {
 
     /* ---- spoken notes ---- */
 
+    /** One press of any kind except a plain play/pause press, which needs timing and is handled in tapped(). */
+    private void press(String sig) {
+        long now = SystemClock.uptimeMillis();
+        if (sig.equals(pressSig) && now - pressAt < 350) return; // some headphones send the same press twice
+        pressSig = sig;
+        pressAt = now;
+        if (testing) { report(sig); return; }
+        if (inCall()) return;
+        String a = Keys.action(sig, store.prefs.getString("keys", ""), store.prefs.getBoolean("eitherside", true));
+        if (a.equals("none")) return;
+        if (hearing) { mark(); return; }
+        switch (a) {
+            case "toggle": if (playing()) pause("Paused" + screen()); else { ensure(); play(); } break;
+            case "back": hop(-1); break;
+            case "next": hop(1); break;
+            default: cue("caught"); mark();
+        }
+    }
+
+    private void report(String sig) {
+        lastKey = sig;
+        keyCount++;
+        ui.removeCallbacks(testOver);
+        ui.postDelayed(testOver, 180000);
+        changed();
+    }
+
+    void test(boolean on) {
+        ui.removeCallbacks(testOver);
+        if (on == testing) return;
+        testing = on;
+        lastTap = 0;
+        if (on) {
+            if (hearing) stopEar();
+            afterSay = null;
+            pause("Setting up buttons");
+            lastKey = "";
+            // The phone sends buttons to whichever app made a sound last, so make one.
+            audio.requestAudioFocus(focus);
+            session.setActive(true);
+            tone("[[523,150,0.2],[659,260,0.2]]");
+            ui.postDelayed(testOver, 180000);
+            changed();
+        } else {
+            audio.abandonAudioFocusRequest(focus);
+            changed();
+            if (paras.isEmpty()) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); }
+        }
+    }
+
+    /** The headphones in use now: their name, and whether they have a microphone. */
+    static JSONObject phones(AudioManager m) throws JSONException {
+        String name = "", kind = "";
+        for (AudioDeviceInfo d : m.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            boolean air = t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == AudioDeviceInfo.TYPE_BLE_HEADSET || t == AudioDeviceInfo.TYPE_HEARING_AID;
+            boolean wire = t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_USB_HEADSET;
+            if (!air && !wire) continue;
+            if (kind.equals("air") && !air) continue;
+            kind = air ? "air" : "wire";
+            name = air ? String.valueOf(d.getProductName()) : "Wired headphones";
+        }
+        boolean mic = false;
+        for (AudioDeviceInfo d : m.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            int t = d.getType();
+            mic |= kind.equals("air") ? t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == AudioDeviceInfo.TYPE_BLE_HEADSET : t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_USB_HEADSET;
+        }
+        return new JSONObject().put("name", name).put("kind", kind).put("mic", mic && !kind.isEmpty());
+    }
+
+    private boolean noPhones() { try { return phones(audio).optString("kind").isEmpty(); } catch (JSONException e) { return false; } }
+
     /** Short press: pause or play. Two quick presses: a note, for earbuds that don't send "next track". */
     private void tapped(int key, long when) {
         // Use the time the press happened, not when this app got around to it.
@@ -458,8 +551,9 @@ public class ReaderService extends Service {
         boolean twice = lastTap > 0 && gap >= 0 && gap < (tapPaused ? 2200 : 800);
         if (lastTap > 0 && gap < 5000) store.log("  " + gap + " ms after the last press" + (twice ? ", so a double tap" : ""));
         lastTap = twice ? 0 : now;
+        if (testing) { tapPaused = !twice; report(twice ? "double" : "tap"); return; }
         if (hearing) { mark(); return; }
-        if (twice) { tapPaused = false; cue("caught"); mark(); return; }
+        if (twice) { tapPaused = false; press("double"); return; }
         if (afterSay != null) { afterSay = null; pause("Paused" + screen()); rest("Paused"); return; }
         tapPaused = playing();
         if (playing()) { if (tapListens()) mark(true); else pause("Paused" + screen()); }
@@ -484,6 +578,7 @@ public class ReaderService extends Service {
         noteAt = at > 0 && part == 0 && player != null && player.getCurrentPosition() < 1800 ? at - 1 : at;
         hearing = true;
         finish = false;
+        unplugged = false;
         afterSay = null;
         fromTap = tap;
         wantPlay = false;
@@ -506,7 +601,9 @@ public class ReaderService extends Service {
     private void waitForLink() {
         if (!hearing || inCall()) return;
         long waited = SystemClock.elapsedRealtime() - markAt;
-        if (linked || waited > 2000) { store.log("  Earbud microphone ready in " + waited + " ms" + (linked ? "" : " (gave up waiting)")); listen(); }
+        // Newer Bluetooth LE headphones don't announce the connection the older way.
+        if (Build.VERSION.SDK_INT >= 31 && waited > 300) { AudioDeviceInfo d = audio.getCommunicationDevice(); if (d != null && d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET) linked = true; }
+        if (linked || waited > 2000) { store.log("  Headphone microphone ready in " + waited + " ms" + (linked ? "" : " (gave up waiting)")); listen(); }
         else ui.postDelayed(this::waitForLink, 60);
     }
 
@@ -569,7 +666,13 @@ public class ReaderService extends Service {
         try {
             String set = store.prefs.getString("sounds", "");
             JSONArray notes = new JSONObject(set.isEmpty() ? soft : set).optJSONArray(which);
-            if (notes == null || notes.length() == 0) return;
+            if (notes != null && notes.length() > 0) tone(notes.toString());
+        } catch (JSONException e) { store.log("A sound failed: " + e.getClass().getSimpleName()); }
+    }
+
+    private void tone(String list) {
+        try {
+            JSONArray notes = new JSONArray(list);
             int rate = 24000, n = 0;
             for (int k = 0; k < notes.length(); k++) n += rate * Math.min(1500, notes.getJSONArray(k).getInt(1)) / 1000;
             short[] d = new short[n + rate / 10];
@@ -632,11 +735,12 @@ public class ReaderService extends Service {
         if (text.matches("(?i)(pause|stop|stop reading|pause reading)\\W*")) { rest("Paused by voice"); return; }
         if (!text.isEmpty()) {
             keep(text);
+            if (unplugged && noPhones()) { rest("Paused so it doesn't play out loud"); return; }
             say("Noted: " + text, this::play);
             return;
         } else {
             store.log((problem == null ? "Heard nothing" : problem) + screen());
-            if (fromTap) { rest("Paused"); return; }
+            if (fromTap || (unplugged && noPhones())) { rest("Paused"); return; }
             say(problem != null && problem.contains("not installed") ? "Speech recognition isn't set up on this phone." : "I didn't catch that.", this::play);
         }
     }
@@ -673,10 +777,10 @@ public class ReaderService extends Service {
         for (AudioDeviceInfo d : audio.getAvailableCommunicationDevices())
             if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || d.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET) {
                 boolean ok = audio.setCommunicationDevice(d);
-                store.log(ok ? "Using the earbud microphone" : "The earbud microphone was refused");
+                store.log(ok ? "Using the headphone microphone" : "The headphone microphone was refused");
                 return ok;
             }
-        store.log("No earbud microphone found");
+        store.log("These headphones have no microphone to use, so the phone's will listen");
         return false;
     }
 
